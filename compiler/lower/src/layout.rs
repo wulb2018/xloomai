@@ -25,8 +25,18 @@ pub enum Repr {
 pub struct Field {
     pub name: String,
     pub ty: Ty,
-    pub off: u64,
+    off: u64,
     pub boxed: bool,
+}
+
+impl Field {
+    pub fn offset(&self) -> u64 { self.off }
+
+    /// 元数据之外只限直接布局的参数、映射项和固定的标准库结构。
+    pub fn inline(&self) -> u64 {
+        assert!(!self.boxed);
+        self.off
+    }
 }
 
 /// 值的结构（降级按它生成代码）。

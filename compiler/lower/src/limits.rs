@@ -149,7 +149,8 @@ impl Fl<'_, '_, '_, '_> {
         self.b.brif(c, inside, &[], end, &[]);
         self.b.switch_to(inside);
         let off = self.payload_off(t);
-        let at = self.b.padd(p, off as i64);
+        let boxed = self.cx.tys.q.boxed(x);
+        let at = self.part_addr(p, off, boxed);
         let v = self.load_val(at, x);
         self.check_written(v, x, Some(a), what);
         self.b.jump(end, &[]);

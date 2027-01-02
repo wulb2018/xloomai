@@ -8,7 +8,7 @@ use x_sema::ty::{FloatK, IntK, Ty, TypeId};
 use x_syntax::ast::{Arg, FnOwner, ItemKind, Refine, RefineKind, Type};
 use x_xir::{BinaryOp, ConvertOp, FloatCC, FuncKind, IntCC, MType, Op, UnaryOp, Value};
 
-use crate::body::{Fl, Val, V};
+use crate::body::{Fl, Own, Val, V};
 use crate::build::Bid;
 use crate::cx::Job;
 use crate::expr::arg_for;
@@ -149,7 +149,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let f = fs.iter().find(|f| f.name == "error").expect("Cursor.error").clone();
         let p = self.payload_off(&f.ty);
         let n = self.size(&Ty::Adt(TypeId { m, name: "JsonErr".into() }, Vec::new()));
-        (f.off, f.off + p, n)
+        (f.inline(), f.inline() + p, n)
     }
 
     fn cur_failed(&mut self, c: Value) -> Value {
@@ -166,7 +166,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let ri = self.cx.tys.info(ty);
         let res = self.b.slot(ri.size(), ri.align());
         let p = self.payload_off(ty);
-        let out = self.b.padd(res, p as i64);
+        let out = self.part_put(res, p, Own::V(owner), t);
         let f = self.helper_jdec(t, None);
         self.b.call(&f, &[owner, out, c], &[MType::I8]);
         self.cur(c, "done", &[]);
@@ -179,7 +179,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.store(one, res, 0);
         let (_, at, n) = self.error_at();
         let e = self.b.padd(c, at as i64);
-        self.b.memcpy(out, e, n);
+        let error = if self.cx.tys.q.boxed(t) { self.b.padd(res, p as i64) } else { out };
+        self.b.memcpy(error, e, n);
         self.b.jump(end, &[]);
         self.b.switch_to(end);
         V::fresh(Val::M(res))
@@ -323,7 +324,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.brif(none, end, &[], some, &[]);
                 self.b.switch_to(some);
                 let p = self.payload_off(t);
-                let at = self.b.padd(out, p as i64);
+                let at = self.part_put(out, p, Own::V(d.owner), x);
                 self.jdec_in(d, at, x, arg_of(a, "Option", 0), |_| {});
                 let one = self.b.i32(1);
                 self.b.store(one, out, 0);
@@ -563,7 +564,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 me.b.switch_to(new);
                 let one = me.b.i8(1);
                 me.b.store(one, seen, i as i64);
-                let at = me.b.padd(base, f.off as i64);
+                let at = me.part_put(base, f.offset(), Own::V(d.owner), &f.ty);
                 me.jdec_in(d, at, &f.ty, *a, |me| {
                     me.cur(c, "in_key", &[V::tmp(Val::M(kp))]);
                 });
@@ -581,12 +582,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             if let Some(v) = record.and_then(|t| self.field_default(t, i, &f.ty)) {
                 self.check_written(v.v, &f.ty, fs[i].1, &format!("field `{}`", f.name));
                 let val = self.owned(v, &f.ty);
-                let a = self.b.padd(base, f.off as i64);
+                let a = self.part_put(base, f.offset(), Own::V(d.owner), &f.ty);
                 self.store_val(a, val, &f.ty);
                 self.b.jump(next, &[]);
             } else if matches!(f.ty, Ty::Opt(_)) {
                 let z = self.b.i32(0);
-                self.b.store(z, base, f.off as i64);
+                self.b.store(z, base, f.inline() as i64);
                 self.b.jump(next, &[]);
             } else {
                 let k = self.const_text(&f.name);
@@ -681,7 +682,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     self.b.switch_to(f.1);
                 }
                 Inner::One((f, a)) => {
-                    let at = self.b.padd(out, f.off as i64);
+                    let at = self.part_put(out, f.offset(), Own::V(d.owner), &f.ty);
                     self.jdec_in(d, at, &f.ty, *a, |me| {
                         me.cur(c, "in_key", &[V::tmp(Val::M(kp))]);
                     });
@@ -758,7 +759,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let tag = self.b.i32(i as i128);
             self.b.store(tag, out, 0);
             let f = &vs[i].1[0];
-            let at = self.b.padd(out, f.off as i64);
+            let at = self.part_put(out, f.offset(), Own::V(d.owner), &f.ty);
             self.jdec_in(d, at, &f.ty, None, |_| {});
             self.b.jump(end, &[]);
             self.b.switch_to(no);
@@ -825,7 +826,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     fn jenc_fields(&mut self, owner: Value, sb: Value, a: Value, fs: &[Field]) {
         for (k, f) in fs.iter().enumerate() {
             self.push_text(owner, sb, &format!("{}\"{}\":", if k == 0 { "{" } else { "," }, f.name));
-            let at = self.b.padd(a, f.off as i64);
+            let at = self.part_addr(a, f.offset(), f.boxed);
             self.jenc_at(owner, sb, at, &f.ty);
         }
         self.push_text(owner, sb, if fs.is_empty() { "{}" } else { "}" });
@@ -958,7 +959,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.switch(tag, dflt, &cases);
         for ((n, fs), b) in vs.iter().zip(blocks) {
             self.b.switch_to(b);
-            let first = fs.first().map(|f| (self.b.padd(a, f.off as i64), f.ty.clone()));
+            let first = fs.first().map(|f| (self.part_addr(a, f.offset(), f.boxed), f.ty.clone()));
             match (how(n, fs), first) {
                 (Wrap::Text(s), _) => self.push_text(owner, sb, &s),
                 (Wrap::Fields, _) => {

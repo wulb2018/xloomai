@@ -227,8 +227,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 for f in fs {
                     if self.cx.tys.has_heap(&f.ty) {
                         let h = self.helper_copy(&f.ty, shared);
-                        let d = self.b.padd(dst, f.off as i64);
-                        let s = self.b.padd(src, f.off as i64);
+                        let d = self.part_put(dst, f.offset(), Own::V(owner), &f.ty);
+                        let s = self.part_addr(src, f.offset(), f.boxed);
                         self.b.call(&h, &[owner, d, s], &[]);
                     }
                 }
@@ -260,8 +260,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     self.b.switch_to(b);
                     for f in fs {
                         let h = self.helper_copy(&f.ty, shared);
-                        let d = self.b.padd(dst, f.off as i64);
-                        let s = self.b.padd(src, f.off as i64);
+                        let d = self.part_put(dst, f.offset(), Own::V(owner), &f.ty);
+                        let s = self.part_addr(src, f.offset(), f.boxed);
                         self.b.call(&h, &[owner, d, s], &[]);
                     }
                     self.b.jump(end, &[]);
@@ -370,7 +370,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn drop_field(&mut self, owner: Value, at: Value, f: &crate::layout::Field, local: bool) {
         if self.drop_needed(&f.ty, local) {
-            let a = self.b.padd(at, f.off as i64);
+            let a = self.part_addr(at, f.offset(), f.boxed);
             let d = self.helper_release(&f.ty, local);
             self.b.call(&d, &[owner, a], &[]);
         }
@@ -493,8 +493,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Shape::Record(fs) => {
                 let (end, rv) = self.b.block("eq", &[MType::I8]);
                 for f in fs {
-                    let fa = self.b.padd(a, f.off as i64);
-                    let fb = self.b.padd(b, f.off as i64);
+                    let fa = self.part_addr(a, f.offset(), f.boxed);
+                    let fb = self.part_addr(b, f.offset(), f.boxed);
                     let e = self.eq_at(fa, fb, &f.ty);
                     let next = self.b.blk("field");
                     let no = self.b.i8(0);
@@ -533,8 +533,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 for (blk, fs) in bodies {
                     self.b.switch_to(blk);
                     for f in fs {
-                        let fa = self.b.padd(a, f.off as i64);
-                        let fb = self.b.padd(b, f.off as i64);
+                        let fa = self.part_addr(a, f.offset(), f.boxed);
+                        let fb = self.part_addr(b, f.offset(), f.boxed);
                         let e = self.eq_at(fa, fb, &f.ty);
                         let next = self.b.blk("field");
                         let no = self.b.i8(0);
@@ -599,7 +599,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let pair = Ty::Anon(vec![("key".into(), k.clone()), ("value".into(), v.clone())]);
         let info = self.cx.tys.info(&pair);
         let value = match &info.shape {
-            Shape::Record(fs) => fs[1].off,
+            Shape::Record(fs) => fs[1].inline(),
             _ => 0,
         };
         let size = self.b.i64(i128::from(info.size()));
@@ -649,6 +649,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         name
     }
 
+    fn hash_field(&mut self, a: Value, h: Value, f: &crate::layout::Field) -> Value {
+        if !f.boxed { return self.hash_at(a, h, &f.ty) }
+        let name = self.helper_hash(&f.ty);
+        self.b.call(&name, &[a, h], &[MType::I64])[0]
+    }
+
     fn hash_at(&mut self, a: Value, h: Value, ty: &Ty) -> Value {
         let st = self.cx.tys.strip(ty);
         let info = self.cx.tys.info(&st);
@@ -661,8 +667,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             (Shape::Record(fs), _) => {
                 let mut h = h;
                 for f in fs {
-                    let fa = self.b.padd(a, f.off as i64);
-                    h = self.hash_at(fa, h, &f.ty);
+                    let fa = self.part_addr(a, f.offset(), f.boxed);
+                    h = self.hash_field(fa, h, &f);
                 }
                 h
             }
@@ -688,8 +694,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     self.b.switch_to(blk);
                     let mut x = h;
                     for f in fs {
-                        let fa = self.b.padd(a, f.off as i64);
-                        x = self.hash_at(fa, x, &f.ty);
+                        let fa = self.part_addr(a, f.offset(), f.boxed);
+                        x = self.hash_field(fa, x, &f);
                     }
                     self.b.jump(end, &[x]);
                 }
@@ -749,8 +755,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn cmp_fields(&mut self, a: Value, b: Value, fs: &[crate::layout::Field]) {
         for f in fs {
-            let x = self.b.padd(a, f.off as i64);
-            let y = self.b.padd(b, f.off as i64);
+            let x = self.part_addr(a, f.offset(), f.boxed);
+            let y = self.part_addr(b, f.offset(), f.boxed);
             self.cmp_at(x, y, &f.ty);
         }
         let z = self.b.i32(0);
@@ -937,7 +943,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 for (k, f) in fs.iter().enumerate() {
                     let pre = if k == 0 { format!("{}: ", f.name) } else { format!(", {}: ", f.name) };
                     self.push_text(owner, sb, &pre);
-                    let fa = self.b.padd(a, f.off as i64);
+                    let fa = self.part_addr(a, f.offset(), f.boxed);
                     self.fmt_elem(owner, sb, fa, &f.ty);
                 }
                 self.push_text(owner, sb, " }");
@@ -961,7 +967,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     if union {
                         // 并集的成员：直接写出成员的值。
                         if let Some(f) = fs.first() {
-                            let fa = self.b.padd(a, f.off as i64);
+                            let fa = self.part_addr(a, f.offset(), f.boxed);
                             let v = self.load_val(fa, &f.ty);
                             self.fmt_append(owner, sb, v, &f.ty);
                         }
@@ -973,7 +979,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                                 if k > 0 {
                                     self.push_text(owner, sb, ", ");
                                 }
-                                let fa = self.b.padd(a, f.off as i64);
+                                let fa = self.part_addr(a, f.offset(), f.boxed);
                                 self.fmt_elem(owner, sb, fa, &f.ty);
                             }
                             self.push_text(owner, sb, ")");

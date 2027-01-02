@@ -580,7 +580,7 @@ fn lower_step(cx: &mut Cx, name: &str, body: &Block, init: &[(String, &ast::Expr
                 let s = fl.b.host1(Host::State);
                 let a = fl.b.padd(s, off as i64);
                 let p = crate::body::PlaceV { addr: a, own: Own::Strand };
-                fl.store_place(&p, v, t);
+                fl.part_set(&p, v, t);
             }
         }
         if let Some((skip, fo)) = kept {
@@ -1165,7 +1165,7 @@ pub(crate) fn type_table(cx: &mut Cx, roots: &[Ty]) -> Vec<x_xir::TypeDecl> {
                     }
                     _ => {
                         let info = cx.tys.info(&t);
-                        let fl = |cx: &mut Cx, f: &crate::layout::Field| x_xir::FieldLayout { name: f.name.clone(), ty: cx.tys.canon(&f.ty), offset: f.off };
+                        let fl = |cx: &mut Cx, f: &crate::layout::Field| x_xir::FieldLayout { name: f.name.clone(), ty: cx.tys.canon(&f.ty), offset: f.offset() };
                         match info.shape.clone() {
                             Shape::Record(fs) => {
                                 stack.extend(fs.iter().map(|f| f.ty.clone()));

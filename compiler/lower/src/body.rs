@@ -570,7 +570,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let a = self.b.padd(s, off as i64);
             if self.cx.v2 {
                 // 织入体做完以后 `during` 才执行：在线的主人名下留一份。
-                self.store_place(&PlaceV { addr: a, own: Own::Strand }, v, &b.ty);
+                self.part_set(&PlaceV { addr: a, own: Own::Strand }, v, &b.ty);
             } else {
                 let val = self.settle(v, &b.ty);
                 self.store_val(a, val, &b.ty);
@@ -793,6 +793,23 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
+    /// 字段与分支共用的读入口。取可写位置时仍用原盒子，part_set 只替换内容。
+    pub fn part_addr(&mut self, base: Value, off: u64, boxed: bool) -> Value {
+        let p = self.b.padd(base, off as i64);
+        if boxed { self.b.load(MType::Ptr, p, 0) } else { p }
+    }
+
+    /// 初次写入，返回调用方必须写满的位置。也用于让解码器直接写进新盒子。
+    pub fn part_put(&mut self, base: Value, off: u64, own: Own, ty: &Ty) -> Value {
+        let p = self.b.padd(base, off as i64);
+        if !self.cx.tys.q.boxed(ty) { return p }
+        let owner = self.own_value(own);
+        let lay = self.cx.tys.info(ty);
+        let addr = self.b.alloc(owner, lay.size(), lay.align());
+        self.b.store(addr, p, 0);
+        addr
+    }
+
     /// `Option` / `Result` 的值：是否有值（`some` / `ok`），以及里面的值。
     pub fn unwrap_parts(&mut self, v: V, ty: &Ty) -> (Value, Val, Option<Ty>) {
         let addr = self.to_mem(v.v, ty);
@@ -805,8 +822,21 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let w = self.b.i32(want);
         let ok = self.b.icmp(IntCC::Eq, tag, w);
         let p = self.payload_off(ty);
-        let pa = self.b.padd(addr, p as i64);
-        let val = self.load_val(pa, &inner);
+        let val = if self.cx.tys.q.boxed(&inner) {
+            // 另一支的载荷可能更短，只有 some / ok 含这个指针。
+            let have = self.b.blk("present");
+            let (end, args) = self.b.block("payload", &[MType::Ptr]);
+            let null = self.b.null();
+            self.b.brif(ok, have, &[], end, &[null]);
+            self.b.switch_to(have);
+            let a = self.part_addr(addr, p, true);
+            self.b.jump(end, &[a]);
+            self.b.switch_to(end);
+            Val::M(args[0])
+        } else {
+            let pa = self.part_addr(addr, p, false);
+            self.load_val(pa, &inner)
+        };
         (ok, val, ety)
     }
 
@@ -823,7 +853,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let e = (**e).clone();
         let addr = self.to_mem(v.v, ty);
         let p = self.payload_off(ty);
-        let pa = self.b.padd(addr, p as i64);
+        let boxed = self.cx.tys.q.boxed(&e);
+        let pa = self.part_addr(addr, p, boxed);
         self.load_val(pa, &e)
     }
 
@@ -1287,7 +1318,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         for (name, ty, l) in saved {
             let (Some(a), Some(p)) = (self.local_addr(l), self.field_place(name)) else { continue };
             let v = V { v: self.load_val(a, ty), place: true, fresh: false };
-            self.store_place(&p, v, ty);
+            self.part_set(&p, v, ty);
         }
     }
 
@@ -1456,11 +1487,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             return;
         }
-        self.store_place(&p, v, &pt);
+        self.part_set(&p, v, &pt);
     }
 
     /// 把值写进位置：主人不是当前的主人（例如线的字段）时深复制进位置的主人名下，放掉原来的值。
-    pub fn store_place(&mut self, p: &PlaceV, v: V, ty: &Ty) {
+    pub fn part_set(&mut self, p: &PlaceV, v: V, ty: &Ty) {
         let val = self.placed(p.own, v, ty);
         self.drop_at(p.own, p.addr, ty);
         self.store_val(p.addr, val, ty);
@@ -1779,6 +1810,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 造一个带标签的值：标签 `tag`，数据按分支的字段依次放好。
     pub fn make_tagged(&mut self, ty: &Ty, tag: i128, fields: &[(Val, Ty)]) -> Val {
+        self.tagged_in(self.own, ty, tag, fields)
+    }
+
+    pub fn tagged_in(&mut self, own: Own, ty: &Ty, tag: i128, fields: &[(Val, Ty)]) -> Val {
         let i = self.cx.tys.info(ty);
         let s = self.b.slot(i.size(), i.align());
         if tag != 0 {
@@ -1786,11 +1821,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.store(t, s, 0);
         }
         let offs: Vec<u64> = match &i.shape {
-            Shape::Tagged { variants, .. } => variants.get(tag as usize).map(|(_, fs)| fs.iter().map(|f| f.off).collect()).unwrap_or_default(),
+            Shape::Tagged { variants, .. } => variants.get(tag as usize).map(|(_, fs)| fs.iter().map(|f| f.offset()).collect()).unwrap_or_default(),
             _ => Vec::new(),
         };
         for ((v, t), off) in fields.iter().zip(offs) {
-            let a = self.b.padd(s, off as i64);
+            let a = self.part_put(s, off, own, t);
             self.store_val(a, *v, t);
         }
         Val::M(s)
@@ -1835,8 +1870,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             let jt = self.b.i32(j as i128);
                             self.b.store(jt, dst, 0);
                             let n = self.size(&m);
-                            let s = self.b.padd(src, fp as i64);
-                            let d = self.b.padd(dst, tp as i64);
+                            let boxed = self.cx.tys.q.boxed(&m);
+                            let s = self.part_addr(src, fp, boxed);
+                            let d = self.part_put(dst, tp, self.own, &m);
                             self.b.memcpy(d, s, n);
                             self.b.jump(end, &[]);
                         }
@@ -1866,19 +1902,21 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let fp = self.payload_off(from);
                 let tp = self.payload_off(to);
                 self.b.switch_to(okb);
-                let s = self.b.padd(src, fp as i64);
+                let boxed = self.cx.tys.q.boxed(&ft);
+                let s = self.part_addr(src, fp, boxed);
                 let x = self.load_val(s, &ft);
                 let x = self.coerce(V::tmp(x), &ft, &tt);
-                let d = self.b.padd(dst, tp as i64);
+                let d = self.part_put(dst, tp, self.own, &tt);
                 self.store_val(d, x.v, &tt);
                 self.b.jump(end, &[]);
                 self.b.switch_to(errb);
                 let one = self.b.i32(1);
                 self.b.store(one, dst, 0);
-                let s = self.b.padd(src, fp as i64);
+                let boxed = self.cx.tys.q.boxed(&fe);
+                let s = self.part_addr(src, fp, boxed);
                 let x = self.load_val(s, &fe);
                 let x = self.coerce(V::tmp(x), &fe, &te);
-                let d = self.b.padd(dst, tp as i64);
+                let d = self.part_put(dst, tp, self.own, &te);
                 self.store_val(d, x.v, &te);
                 self.b.jump(end, &[]);
                 self.b.switch_to(end);
@@ -1898,7 +1936,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.store(one, dst, 0);
                 let x = self.coerce(V::tmp(payload), &fx, &tx);
                 let tp = self.payload_off(to);
-                let d = self.b.padd(dst, tp as i64);
+                let d = self.part_put(dst, tp, self.own, &tx);
                 self.store_val(d, x.v, &tx);
                 self.b.jump(end, &[]);
                 self.b.switch_to(end);
@@ -2089,7 +2127,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let Shape::Record(all) = self.cx.tys.info(&st).shape.clone() else { return };
                 for (n, p) in fields {
                     let Some(f) = all.iter().find(|f| f.name == n.name) else { continue };
-                    let fa = self.b.padd(addr, f.off as i64);
+                    let fa = self.part_addr(addr, f.offset(), f.boxed);
                     self.pattern_at(p, fa, &f.ty, fail);
                 }
             }
@@ -2202,7 +2240,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             self.b.brif(c, ok, &[], fail, &[]);
                             self.b.switch_to(ok);
                             let pu = self.payload_off(&st);
-                            (self.b.padd(addr, pu as i64), m)
+                            { let boxed = self.cx.tys.q.boxed(&m); (self.part_addr(addr, pu, boxed), m) }
                         } else {
                             (addr, st.clone())
                         };
@@ -2227,7 +2265,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             _ => Vec::new(),
                         };
                         for (sp, f) in args.iter().flatten().zip(fields) {
-                            let fa = self.b.padd(addr, f.off as i64);
+                            let fa = self.part_addr(addr, f.offset(), f.boxed);
                             self.pattern_at(sp, fa, &f.ty, fail);
                         }
                     }

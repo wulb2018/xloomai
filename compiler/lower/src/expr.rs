@@ -404,8 +404,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 match &self.cx.tys.info(&st).shape {
                     Shape::Record(fs) => {
                         let f = fs.iter().find(|f| f.name == name.name)?;
-                        let off = f.off;
-                        let addr = self.b.padd(p.addr, off as i64);
+                        let addr = self.part_addr(p.addr, f.offset(), f.boxed);
                         Some(PlaceV { addr, ..p })
                     }
                     // 区分类型的 `.value`：布局相同。
@@ -470,7 +469,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Shape::Record(fs) => {
                 let Some(f) = fs.iter().find(|f| f.name == name) else { return self.dummy(ty) };
                 let Val::M(a) = bv.v else { return self.dummy(ty) };
-                let fa = self.b.padd(a, f.off as i64);
+                let fa = self.part_addr(a, f.offset(), f.boxed);
                 let v = self.load_val(fa, ty);
                 V { v, place: bv.place, fresh: bv.fresh }
             }
@@ -564,11 +563,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 if fields.iter().any(|(n, _)| n.name == f.name) {
                     continue;
                 }
-                let a = self.b.padd(base, f.off as i64);
+                let a = self.part_addr(base, f.offset(), f.boxed);
                 let part = V { v: self.load_val(a, &f.ty), place: old.place, fresh: old.fresh };
                 let v = self.steady(part, x, &f.ty, |me| me.changed_by(fields.iter().map(|(_, e)| e)));
                 let val = self.placed(dest.unwrap_or(self.own), v, &f.ty);
-                let a = self.b.padd(s, f.off as i64);
+                let a = self.part_put(s, f.offset(), dest.unwrap_or(self.own), &f.ty);
                 self.store_val(a, val, &f.ty);
             }
         }
@@ -583,7 +582,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             };
             self.check_written(v.v, &f.ty, written.get(i), &format!("field `{}`", f.name));
             let val = self.owned(v, &f.ty);
-            let a = self.b.padd(s, f.off as i64);
+            let a = self.part_put(s, f.offset(), dest.unwrap_or(self.own), &f.ty);
             self.store_val(a, val, &f.ty);
         }
         V::fresh(Val::M(s))
@@ -1214,7 +1213,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     };
                     vals.push((v, pt.clone()));
                 }
-                V::fresh(self.make_tagged(ty, vi as i128, &vals))
+                V::fresh(self.tagged_in(dest.unwrap_or(self.own), ty, vi as i128, &vals))
             }
             Some(Callee::Distinct(_)) => match args.first() {
                 Some(a) => {
@@ -1535,7 +1534,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     None => self.dummy(&x),
                 };
                 let val = self.owned(v, &x);
-                V::fresh(self.make_tagged(ty, 1, &[(val, x)]))
+                V::fresh(self.tagged_in(dest.unwrap_or(self.own), ty, 1, &[(val, x)]))
             }
             "ok" | "err" => {
                 let Ty::Res(t, e) = ty else { return self.dummy(ty) };
@@ -1545,7 +1544,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     None => self.dummy(&inner),
                 };
                 let val = self.owned(v, &inner);
-                V::fresh(self.make_tagged(ty, tag, &[(val, inner)]))
+                V::fresh(self.tagged_in(dest.unwrap_or(self.own), ty, tag, &[(val, inner)]))
             }
             "log" | "fail" => {
                 let v = match a0 {
@@ -2184,7 +2183,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let one = self.b.i32(1);
         self.b.store(one, res, 0);
         let p = self.payload_off(ty);
-        let pa = self.b.padd(res, p as i64);
+        let pa = self.part_put(res, p, self.own, v);
         let vs = self.size(v);
         self.b.memcpy(pa, a, vs);
         self.b.jump(end, &[]);
@@ -2413,7 +2412,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let one = self.b.i32(1);
                 self.b.store(one, res, 0);
                 let p = self.payload_off(ty);
-                let pa = self.b.padd(res, p as i64);
+                let pa = self.part_put(res, p, self.own, et);
                 self.b.memcpy(pa, ea, es);
                 self.b.jump(end, &[]);
                 self.b.switch_to(end);
@@ -2683,7 +2682,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let kt = lam.map_or(Ty::Unknown, |l| self.ty_of(l.1));
                 let pair = self.cx.tys.info(&Ty::Anon(vec![("key".into(), kt.clone()), ("at".into(), int)]));
                 let at = match &pair.shape {
-                    Shape::Record(fs) => fs[1].off as i64,
+                    Shape::Record(fs) => fs[1].inline() as i64,
                     _ => 0,
                 };
                 let (ps, pal) = (self.b.i64(i128::from(pair.size())), self.b.i64(i128::from(pair.align())));
@@ -2826,7 +2825,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             "partition" => {
                 let info = self.cx.tys.info(ty);
                 let Shape::Record(fs) = &info.shape else { return self.dummy(ty) };
-                let (first, second) = (fs[0].off as i64, fs[1].off as i64);
+                let (first, second) = (fs[0].inline() as i64, fs[1].inline() as i64);
                 let out = self.b.slot(info.size(), info.align());
                 let null = self.b.null();
                 self.b.store(null, out, first);
@@ -3112,7 +3111,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let one = self.b.i32(1);
                 self.b.store(one, res, 0);
                 let po = self.payload_off(ty);
-                let pa = self.b.padd(res, po as i64);
+                let pa = self.part_put(res, po, self.own, et);
                 self.b.memcpy(pa, ea, ei.size());
                 // 取出来的值这次调用里还能读，见 rounds.rs。
                 self.drop_at(p.own, ea, et);

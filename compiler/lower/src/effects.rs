@@ -196,7 +196,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             .iter()
             .map(|(id, x)| {
                 let f = fields.iter().find(|f| f.name == id.name);
-                (x, f.map(|f| f.ty.clone()).unwrap_or(Ty::Unknown), f.map(|f| f.off).unwrap_or(0))
+                (x, f.map(|f| f.ty.clone()).unwrap_or(Ty::Unknown), f.map(|f| f.inline()).unwrap_or(0))
             })
             .collect();
         let n = items.len();
@@ -450,7 +450,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.store_val(res, c.v, ty);
             }
             _ => {
-                let a = self.b.padd(res, p as i64);
+                let a = self.part_put(res, p, self.own, &ct);
                 self.store_val(a, v, &ct);
             }
         }
@@ -461,7 +461,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if let Ty::Res(_, e) = ty {
             let e = (**e).clone();
             let ev = self.coerce(V::z(), &Ty::OverBudget, &e);
-            let a = self.b.padd(res, p as i64);
+            let a = self.part_put(res, p, self.own, &e);
             self.store_val(a, ev.v, &e);
         }
         self.b.jump(end, &[]);

@@ -190,9 +190,9 @@ impl Fl<'_, '_, '_, '_> {
             let n = self.b.load(MType::I64, id, 0);
             let di = self.cx.tys.info(ty);
             let Shape::Record(fs) = &di.shape else { return self.dummy(ty) };
-            let (value, number) = (fs[0].off as i64, fs[1].off as i64);
+            let number = fs[1].inline() as i64;
             let d = self.b.slot(di.size(), di.align());
-            let a = self.b.padd(d, value);
+            let a = self.part_put(d, fs[0].offset(), self.own, &sig.ret);
             self.store_val(a, v, &sig.ret);
             self.b.store(n, d, number);
             return V::fresh(Val::M(d));
