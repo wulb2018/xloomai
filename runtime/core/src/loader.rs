@@ -12,7 +12,7 @@ use crate::mapper::MappedImage;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 use x_abi::StrandDesc;
 
@@ -106,15 +106,17 @@ static SHADOW_SEQ: AtomicUsize = AtomicUsize::new(0);
 /// 影子目录：每个运行时一份，析构时删除（镜像若仍被映射，删除会失败）。
 pub struct ShadowDir {
     dir: PathBuf,
+    created: AtomicBool,
 }
 
 impl ShadowDir {
     pub fn new() -> Result<ShadowDir, String> {
         let seq = SHADOW_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("xrt-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create the shadow directory: {e}"))?;
-        Ok(ShadowDir { dir })
+        Ok(ShadowDir {
+            dir,
+            created: AtomicBool::new(false),
+        })
     }
 
     /// 把源镜像复制进影子目录。文件名带上源文件指纹：内容不变就复用，重新编译后得到新路径。
@@ -133,6 +135,9 @@ impl ShadowDir {
         let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("strand");
         let dst = self.dir.join(format!("{stem}-{:016x}.dll", h.finish()));
         if !dst.exists() {
+            std::fs::create_dir_all(&self.dir)
+                .map_err(|e| format!("cannot create the shadow directory: {e}"))?;
+            self.created.store(true, Ordering::Relaxed);
             std::fs::copy(src, &dst).map_err(|e| format!("cannot copy the strand: {e}"))?;
         }
         Ok(dst)
@@ -145,6 +150,8 @@ impl ShadowDir {
 
 impl Drop for ShadowDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if self.created.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }

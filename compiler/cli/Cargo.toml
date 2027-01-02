@@ -9,6 +9,7 @@ name = "x"
 path = "src/main.rs"
 
 [dependencies]
+x_seal = { path = "../../runtime/seal" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x_syntax = { path = "../syntax" }

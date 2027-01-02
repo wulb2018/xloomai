@@ -11,8 +11,17 @@ use std::time::{Duration, Instant};
 use x_agent::program::{self, Exit};
 use x_runtime::{Event, Health, Runtime, Stdio, StrandId};
 
+pub enum Woven {
+    File(PathBuf),
+    Inside {
+        at: PathBuf,
+        image: Vec<u8>,
+        tools: Option<Vec<u8>>,
+    },
+}
+
 pub struct Options {
-    pub images: Vec<PathBuf>,
+    pub images: Vec<Woven>,
     /// 第几个镜像，从 0 起。
     pub slot: usize,
     pub tool: String,
@@ -33,15 +42,15 @@ enum End {
     Interrupted(u8),
 }
 
-pub fn run(mut rt: Runtime, stdio: &Arc<Stdio>, options: Options) -> Result<ExitCode, String> {
+pub fn run(mut rt: Runtime, stdio: &Arc<Stdio>, mut options: Options) -> Result<ExitCode, String> {
     stop::watch(stdio.clone())?;
     rt.set_weave_patience(PATIENCE);
     // 没有人可以问。
     rt.approve_with(|approval| {
-        eprintln!(
+        crate::say(format_args!(
             "{} asked for more permissions to replace or insert strands; refused, because there is nobody to ask while a program runs",
             approval.upgrade().name
-        );
+        ));
         approval.reject();
     });
     let rt = Arc::new(rt);
@@ -53,7 +62,8 @@ pub fn run(mut rt: Runtime, stdio: &Arc<Stdio>, options: Options) -> Result<Exit
         broke: vec![],
     };
     let mut call = None;
-    let end = host.program(&options, &mut call);
+    let images = std::mem::take(&mut options.images);
+    let end = host.program(&options, images, &mut call);
     // 拆出时撤回改动也可能停不下来。
     let (done, unfinished) = mpsc::channel::<()>();
     let (host_rt, host_io) = (rt.clone(), stdio.clone());
@@ -61,7 +71,7 @@ pub fn run(mut rt: Runtime, stdio: &Arc<Stdio>, options: Options) -> Result<Exit
         if unfinished.recv_timeout(STOP) == Err(mpsc::RecvTimeoutError::Timeout) {
             // 停不下来的那次调用不算，它以前的都存好。
             let _ = host_rt.flush();
-            eprintln!("xhost: it did not stop within {STOP:?} and was ended by force; an undo may be in an endless loop");
+            eprintln!("{}: it did not stop within {STOP:?} and was ended by force; an undo may be in an endless loop", crate::name());
             host_io.restore();
             std::process::exit(stop::code().unwrap_or(1).into());
         }
@@ -79,7 +89,8 @@ pub fn run(mut rt: Runtime, stdio: &Arc<Stdio>, options: Options) -> Result<Exit
     let code = match end {
         Ok(End::Returned(Exit::Code(n))) => u8::try_from(n).unwrap_or_else(|_| {
             eprintln!(
-                "xhost: the program returned {n}; an exit code must be from 0 to 255, so it is 255"
+                "{}: the program returned {n}; an exit code must be from 0 to 255, so it is 255",
+                crate::name()
             );
             255
         }),
@@ -96,12 +107,12 @@ pub fn run(mut rt: Runtime, stdio: &Arc<Stdio>, options: Options) -> Result<Exit
                 .iter()
                 .any(|f| f.contains(&why) || why.contains(f.as_str()))
             {
-                eprintln!("xhost: {why}");
+                eprintln!("{}: {why}", crate::name());
             }
             1
         }
         Err(why) => {
-            eprintln!("xhost: {why}");
+            eprintln!("{}: {why}", crate::name());
             1
         }
     };
@@ -125,19 +136,25 @@ impl Host<'_> {
     fn program(
         &mut self,
         options: &Options,
+        images: Vec<Woven>,
         call: &mut Option<thread::JoinHandle<()>>,
     ) -> Result<End, String> {
         let rt = self.rt;
         let mut ids = vec![];
-        for image in &options.images {
-            ids.push(rt.weave(image)?);
+        for image in images {
+            ids.push(match image {
+                Woven::File(path) => rt.weave(&path)?,
+                Woven::Inside { at, image, tools } => {
+                    rt.weave_bytes(&at, &image, tools.as_deref())?
+                }
+            });
             if let Some(code) = stop::code() {
                 return Ok(End::Interrupted(code));
             }
         }
         rt.weave_inserted();
         for (strand, why) in rt.unused_allowed(true) {
-            eprintln!("{strand}: {why}");
+            crate::say(format_args!("{strand}: {why}"));
         }
         let id = ids[options.slot];
         let name = rt.strand_name(id).unwrap_or_default();
@@ -227,8 +244,10 @@ impl Host<'_> {
     fn listen(&self) {
         for tried in self.rt.listen(self.bind) {
             match tried.address {
-                Ok(address) => eprintln!("{} is listening on {address}", tried.strand),
-                Err(e) => eprintln!("{}: {e}", tried.strand),
+                Ok(address) => {
+                    crate::say(format_args!("{} is listening on {address}", tried.strand))
+                }
+                Err(e) => crate::say(format_args!("{}: {e}", tried.strand)),
             }
         }
     }
