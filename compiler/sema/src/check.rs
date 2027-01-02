@@ -995,6 +995,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         if !self.holds(t, &id, &mut Vec::new()) {
             return false;
         }
+        if self.uninhabited(name, part, pos) { return true }
         let what = part.map_or("it".to_string(), |p| format!("`{}`", p.name));
         self.report(
             diag("X0326", pos, format!("`{}` contains another `{}`, so a value would never end", name.name, name.name))

@@ -26,6 +26,67 @@ const MAX_CONST: u64 = 100_000;
 /// 一个泛型函数最多展开成多少种。
 const MAX_INSTANCES: usize = 10_000;
 
+/// 泛型只传递“能否构造”一位，避免展开 N[List[T]] 一类的实参。
+type MakeKey = (TypeId, Vec<bool>);
+
+#[derive(Default)]
+struct Make {
+    ready: HashSet<MakeKey>,
+    needs: HashMap<MakeKey, HashSet<MakeKey>>,
+    todo: Vec<MakeKey>,
+    counts: HashMap<TypeId, usize>,
+}
+
+impl Make {
+    fn possible(&mut self, t: &Ty, caller: &MakeKey) -> bool {
+        match t {
+            Ty::Never => false, // 本次计算中代表不可构造的参数。
+            Ty::Res(a, b) => self.possible(a, caller) || self.possible(b, caller),
+            Ty::Union(xs) => xs.iter().any(|x| self.possible(x, caller)),
+            Ty::Preview(x) => self.possible(x, caller),
+            Ty::Adt(id, args) => {
+                let key = (id.clone(), args.iter().map(|x| self.possible(x, caller)).collect());
+                if self.ready.contains(&key) { return true }
+                self.needs.entry(key.clone()).or_insert_with(|| {
+                    *self.counts.entry(id.clone()).or_default() += 1;
+                    self.todo.push(key);
+                    HashSet::new()
+                }).insert(caller.clone());
+                false
+            }
+            _ => true, // 空容器和 none 不需要内部的值。
+        }
+    }
+
+    fn solve(&mut self, fx: &mut Fx, root: &Ty) -> Option<bool> {
+        let Ty::Adt(id, args) = root else { return Some(true) };
+        let first = (id.clone(), vec![true; args.len()]);
+        if self.ready.contains(&first) { return Some(true) }
+        if self.needs.contains_key(&first) { return Some(false) }
+        self.needs.insert(first.clone(), HashSet::new());
+        *self.counts.entry(id.clone()).or_default() += 1;
+        self.todo.push(first.clone());
+        while let Some(key) = self.todo.pop() {
+            if self.counts.get(&key.0).is_some_and(|n| *n > MAX_INSTANCES) { return None }
+            if self.ready.contains(&key) { continue }
+            let args: Vec<_> = key.1.iter().map(|&b| if b { Ty::Unit } else { Ty::Never }).collect();
+            let ok = match fx.adt_kind(&key.0) {
+                Some(DefKind::Record) => fx.record_fields(&key.0, &args)?.iter().all(|(_, t)| self.possible(t, &key)),
+                Some(DefKind::Choice) => fx.variants(&key.0, &args)?.iter().any(|(_, fs)| {
+                    fs.iter().flatten().all(|(_, t)| self.possible(t, &key))
+                }),
+                Some(DefKind::Distinct) => self.possible(&fx.distinct_base(&key.0)?, &key),
+                _ => true,
+            };
+            if ok {
+                self.todo.extend(self.needs.remove(&key).unwrap_or_default());
+                self.ready.insert(key);
+            }
+        }
+        Some(self.ready.contains(&first))
+    }
+}
+
 /// 算过的类型大小，整个检查共用。
 #[derive(Default)]
 pub struct Sizes {
@@ -36,6 +97,7 @@ pub struct Sizes {
     /// 值里面直接放着自己的（X0326）。
     rings: HashSet<TypeId>,
     boxed: HashMap<Ty, bool>,
+    make: Make,
 }
 
 /// 大小和对齐，规则同 spec/xir.md 第 3 节；以及拆开以后有多少部分。
@@ -337,11 +399,61 @@ impl<'c, 'w> Fx<'c, 'w> {
         t
     }
 
+    /// 只找构造时必经的边，经过 Option、List 或 Map 的路径不构成这种环。
+    fn required_cycle(&mut self, start: &TypeId) -> bool {
+        let mut todo = vec![Ty::Adt(start.clone(), Vec::new())];
+        let mut visited = HashSet::new();
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::Adt(id, args) => {
+                    if &id == start && !visited.is_empty() { return true }
+                    todo.extend(args);
+                    if !visited.insert(id.clone()) { continue }
+                    let args = self.adt_generics(&id).into_iter().map(Ty::Param).collect::<Vec<_>>();
+                    match self.adt_kind(&id) {
+                        Some(DefKind::Record) => todo.extend(self.record_fields(&id, &args).unwrap_or_default().into_iter().map(|(_, t)| t)),
+                        Some(DefKind::Choice) => todo.extend(self.variants(&id, &args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, t)| t)),
+                        Some(DefKind::Distinct) => todo.extend(self.distinct_base(&id)),
+                        _ => {}
+                    }
+                }
+                Ty::Preview(x) => todo.push(*x),
+                Ty::Res(x, y) => todo.extend([*x, *y]),
+                Ty::Union(xs) => todo.extend(xs),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// 只有绕回自己的声明才报错，单纯用到了坏类型的不跟报。
+    pub(super) fn uninhabited(&mut self, name: &Ident, part: Option<&Ident>, pos: Pos) -> bool {
+        let id = TypeId { m: self.m, name: name.name.clone() };
+        let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
+        if self.unfolds(&t).is_some() || !self.boxed(&t) { return false }
+        let mut make = std::mem::take(&mut self.cx.sizes.borrow_mut().make);
+        let ok = make.solve(self, &t);
+        self.cx.sizes.borrow_mut().make = make;
+        match ok {
+            Some(true) => return false,
+            Some(false) if !self.required_cycle(&id) => return false,
+            None => self.report(diag("X0329", pos, format!("`{}` needs more than {MAX_INSTANCES} combinations of type arguments", name.name)).hint(SMALLER)),
+            Some(false) => {
+                let n = &name.name;
+                let field = part.map_or("next", |p| &p.name);
+                self.report(diag("X0326", pos, format!("no value of `{n}` can ever be made: making one needs another `{n}` first"))
+                    .hint(format!("make it optional, such as `{field}: Option[{n}]`, or use a list")));
+            }
+        }
+        true
+    }
+
     /// 声明的记录、选择、区分类型，不看类型参数会是什么。`parts`：各个字段的类型。
     pub(super) fn fit_declared(&mut self, name: &Ident, parts: &[Ty]) {
         let id = TypeId { m: self.m, name: name.name.clone() };
         let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
         let big = self.too_big(&t);
+        if self.uninhabited(name, None, name.pos) { return }
         if self.boxed(&t) || self.cx.sizes.borrow().rings.contains(&id) {
             // 绕的圈太大，`endless` 没有找到底。
             self.report(
