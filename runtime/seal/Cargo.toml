@@ -1,0 +1,10 @@
+[package]
+name = "x_seal"
+version.workspace = true
+edition.workspace = true
+description = "读写自带 X 镜像和启动选项的程序文件"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+x_native = { path = "../../std/native" }

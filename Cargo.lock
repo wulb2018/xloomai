@@ -1769,6 +1769,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "x_seal"
+version = "0.1.0-beta.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "x_native",
+]
+
+[[package]]
 name = "x_sema"
 version = "0.1.0-beta.1"
 dependencies = [
