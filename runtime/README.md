@@ -485,6 +485,22 @@ xhost --allow-console count.Main.term build/count.Main.xs --start 1.main -- 文�
 
 `--state` 的目录、`--versions` 的文件和名字以点开头的，对这些接口也不开放。别的线提供了同名的键时用那根线。嵌入式宿主用 `Allow::Place`、`Allow::Tool`、`Allow::Environment` 和 `Runtime::provide_basics`；原来的 `Allow::Folder`、`Allow::Program` 仍然只给文件夹和程序接口，不会因为升级而多给权限。
 
+## F21 程序文件
+
+程序文件把 `xhost`、镜像、工具说明、启动选项和入口工具装在一起。只需把这一个文件复制到同一系统的另一台电脑。文件格式见 [runtime/seal/src/lib.rs 开头](seal/src/lib.rs)。
+
+启动时从内存织入镜像，不解到临时目录。程序拿到全部参数，包括 `--help`、`--version`、`key` 和 `--`。标准输入输出、退出码、Ctrl-C 和退出时的拆出都和 `xhost --start` 一样。宿主的错误用实际文件名开头，去掉末尾的 `.exe`。缺少授权要重新制作程序文件，运行时加选项无效。
+
+清单中可以写 `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-console`、`--allow-env`、`--key-group`、`--listen`、`--state`、`--wait-ms`。每个选项带一个值。
+
+`--allow-read`、`--allow-write`、`--allow-program` 在等号后面的路径，以及 `--state` 的值，可以用两个记号开头。记号后面要么没有内容，要么以 `/` 或 `\` 开头。
+
+- `{exe}` 指程序文件所在的目录。例如 `--allow-read pick.Main.files={exe}/data` 总是读程序旁边的 data 目录。
+- `{data}` 指当前用户的数据目录下以清单里的包名命名的目录，用到时自动创建。Windows 在 `%LOCALAPPDATA%` 下，Linux 在 `$XDG_DATA_HOME` 下，没设时用 `$HOME/.local/share`。例如 `--state {data}` 让改过文件名的程序仍能接着用原来的数据。
+- 其他相对路径从启动程序时的当前目录算。
+
+宿主读不到自己的文件或尾部，或者没有程序标记时，按普通 `xhost` 启动。读到标记后如果发现损坏，会提示换一份程序文件并以 2 退出。摘要只检查内容是否损坏，不证明来源。
+
 ## 081 内存什么时候放掉
 
 依据 [spec/xir.md](../spec/xir.md) 7.1、12.7，[spec/concurrency.md](../spec/concurrency.md) 第 8 节。实现在 `core/src/runtime/v5/memory.rs`。
