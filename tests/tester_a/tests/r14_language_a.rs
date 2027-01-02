@@ -286,15 +286,15 @@ test "LB4 wrapping checked pow abs 位计数与循环移位" {{
     expect b1.rotate_left(-1) == {b1_ror1}
 }}
 
-test "LB5 wrap 截断与符号扩展" {{
-    expect wrap[U8](300) == 44
-    expect wrap[I8](200) == -56
-    expect wrap[U16](-1) == 65535
-    expect wrap[I64](math.max_u64) == -1
+test "LB5 wrap_to 截断与符号扩展" {{
+    expect wrap_to[U8](300) == 44
+    expect wrap_to[I8](200) == -56
+    expect wrap_to[U16](-1) == 65535
+    expect wrap_to[I64](math.max_u64) == -1
     const s8: I8 = -56
-    expect wrap[I16](s8) == -56
+    expect wrap_to[I16](s8) == -56
     const u8v: U8 = 200
-    expect wrap[U16](u8v) == 200
+    expect wrap_to[U16](u8v) == 200
 }}
 "#,
         i8_and = i8a & i8b,
@@ -446,15 +446,15 @@ test "LB4 min_i64 abs 断线" {
         "LB3 混写不同位运算/算术不加括号应报 X0301: {d_lb3_mix:?}"
     );
 
-    // LB5: 小数传给 wrap / 目标是小数均报错
+    // LB5: 小数传给 wrap_to / 目标是小数均报错
     let d_lb5 = check_single_source(
         &check_dir,
         "lb5_float.x",
-        "fn f(x: F64, n: I64) -> U8 {\n    const a = wrap[U8](x)\n    const b = wrap[F64](n)\n    if b > 0.0 {\n        return a\n    }\n    return a\n}\n",
+        "fn f(x: F64, n: I64) -> U8 {\n    const a = wrap_to[U8](x)\n    const b = wrap_to[F64](n)\n    if b > 0.0 {\n        return a\n    }\n    return a\n}\n",
     );
     assert!(
         d_lb5.iter().filter(|(s, _, _, _)| s == "error").count() >= 2,
-        "LB5 小数传给 wrap 或目标为小数应报错: {d_lb5:?}"
+        "LB5 小数传给 wrap_to 或目标为小数应报错: {d_lb5:?}"
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -851,7 +851,7 @@ test "LS2 sorted_with 一万项对照 sorted 与稳定性" {
     for step in 0..10000 {
         const keep_step = step
         set seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
-        const v: I64 = wrap[I64]((seed >> 33) & 0x7FFF)
+        const v: I64 = wrap_to[I64]((seed >> 33) & 0x7FFF)
         if keep_step >= 0 {
             big.push(v)
         }
@@ -1788,4 +1788,106 @@ fn r14_f_a_013_lb3_shift_class_chain() {
         diags.is_empty(),
         "F-A-013: 按 grammar.md 6.5 `移位类 << >>` 同属一类，a << 1 >> 1 不应报 X0301，实际={diags:?}"
     );
+}
+
+// ============================================================================
+// R15 lang-01: wrap 改名 wrap_to 验收（A1–A4）
+// ============================================================================
+
+#[test]
+fn r15_lang01_wrap_to_rename_and_diagnostics() {
+    let dir = temp_dir("lang01");
+
+    // A1 & A2: 函数、工具、带等待的循环里用 wrap_to；自定义 fn wrap 正常检查与运行
+    let pkg = dir.join("lang01_pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    fs::write(pkg.join("x.pack"), "pack lang01pkg @1.0.0\n").unwrap();
+    fs::write(
+        pkg.join("main.x"),
+        r#"fn wrap(s: String) -> String {
+    return s
+}
+
+fn via_fn() -> String {
+    const a = wrap_to[U8](300)
+    const b = wrap_to[I8](200)
+    const neg: I32 = -1
+    const c = wrap_to[I64](neg)
+    return "\{a},\{b},\{c}"
+}
+
+/// 测试线。
+strand Demo @1 {
+    /// 工具与等待循环中调用 wrap_to 及自定义 wrap。
+    tool run_all() -> String {
+        const direct_a = wrap_to[U8](300)
+        const direct_b = wrap_to[I8](200)
+        const neg: I32 = -1
+        const direct_c = wrap_to[I64](neg)
+        var last = ""
+        for i in 0..2 {
+            wait 1ms
+            const la = wrap_to[U8](300)
+            const lb = wrap_to[I8](200)
+            const lc = wrap_to[I64](neg)
+            set last = "\{i}:\{la},\{lb},\{lc}"
+        }
+        const ok_str = wrap("OK")
+        return "\{via_fn()}/\{direct_a},\{direct_b},\{direct_c}/\{ok_str}/\{last}"
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        pkg.join("main_test.x"),
+        r#"test "lang-01 A1 A2 wrap_to 与自定义 wrap" {
+    const d = weave Demo
+    expect d.run_all() == "44,-56,-1/44,-56,-1/OK/1:44,-56,-1"
+    expect wrap("hello") == "hello"
+}
+"#,
+    )
+    .unwrap();
+    assert_x_test_all_pass(&pkg, 1);
+
+    // A3: 没有自定义 wrap 时调用 wrap[U8](3) -> X0170，hint 给出 wrap_to
+    let p_a3 = dir.join("a3_missing_wrap.x");
+    fs::write(&p_a3, "fn f() -> U8 {\n    return wrap[U8](3)\n}\n").unwrap();
+    let rep_a3 = x_sema::check_paths(&[p_a3.to_str().unwrap()]).unwrap();
+    assert!(
+        rep_a3.diags.iter().any(|fd| {
+            fd.diag.code == "X0170"
+                && fd.diag.hint.as_deref().unwrap_or("").contains("wrap_to")
+        }),
+        "lang-01 A3 应报 X0170 且提示 wrap_to: {:?}",
+        rep_a3.diags
+    );
+
+    // A4: wrap_to[U8](1.5) -> X0320（消息含 wrap_to）；wrap_to(3) -> X0323（消息含 wrap_to）
+    let p_a4 = dir.join("a4_bad_types.x");
+    fs::write(
+        &p_a4,
+        "fn f() -> U8 {\n    const a = wrap_to[U8](1.5)\n    const b = wrap_to(3)\n    if b == 0 {\n        return a\n    }\n    return a\n}\n",
+    )
+    .unwrap();
+    let rep_a4 = x_sema::check_paths(&[p_a4.to_str().unwrap()]).unwrap();
+    assert!(
+        rep_a4
+            .diags
+            .iter()
+            .any(|fd| fd.diag.code == "X0320" && fd.diag.message.contains("wrap_to")),
+        "lang-01 A4 wrap_to[U8](1.5) 应报 X0320 且含 wrap_to: {:?}",
+        rep_a4.diags
+    );
+    assert!(
+        rep_a4
+            .diags
+            .iter()
+            .any(|fd| fd.diag.code == "X0323" && fd.diag.message.contains("wrap_to")),
+        "lang-01 A4 wrap_to(3) 应报 X0323 且含 wrap_to: {:?}",
+        rep_a4.diags
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

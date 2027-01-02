@@ -5,10 +5,10 @@ fn id[T](x: T) -> T {
     return x
 }
 
-fn forward_id[T](x: T) -> T {
+fn wrap[T](x: T) -> T {
     return id(x: x)
 }
 
 fn f() -> I64 {
-    return forward_id(x: 4)
+    return wrap(x: 4)
 }
