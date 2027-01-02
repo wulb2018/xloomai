@@ -6,10 +6,10 @@ fn slow(x: I64) -> I64 {
     return x + 1
 }
 
-fn helper(x: I64) -> I64 {
+fn wrap(x: I64) -> I64 {
     return slow(x)
 }
 
 fn run(xs: List[I64]) -> List[I64] {
-    return xs.map(|x| helper(x))
+    return xs.map(|x| wrap(x))
 }
