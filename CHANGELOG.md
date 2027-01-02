@@ -16,6 +16,7 @@
 
 工具：
 
+- Linux x86_64 安装包最低要求调整为内核 4.18、glibc 2.28，内置 OpenSSL。Windows x64 安装包最低要求为 Windows 10 1809 或 Windows Server 2019。
 - 栈快用完时报 `stack overflow`，不再报成非法指令。
 - 报错、提示、用法说明和 `x new` 生成的文字都改成英文。编号、`--json` 的字段名和退出码不变。
 - 语言服务器 `x lsp`：补全列出 `resource`、`remote`、`many`、`len`、`limit`、`quiet` 等上下文词；`reweave` 的大括号里给出 `replace`、`insert`、`retire`；膜里给出 `at`、`read`、`write`、`layered`、`shared`。
