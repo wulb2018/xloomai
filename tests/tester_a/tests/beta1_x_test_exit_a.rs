@@ -124,7 +124,7 @@ test "beta pass" {
     assert_eq!(sum2["summary"]["skip"], 2);
     assert_eq!(sum2["summary"]["pass"], 0);
     assert!(
-        e2j.contains("2") && (e2j.contains("没有运行") || e2j.contains("skip")),
+        e2j.contains("2") && e2j.contains("did not run"),
         "BT2 --json stderr 应说明有几个没有运行: {e2j}"
     );
 
@@ -137,7 +137,7 @@ test "beta pass" {
     assert_eq!(out2_plain.status.code(), Some(1), "BT2 纯文本缺 xtest 应退出 1:\nstdout={s2p}\nstderr={e2p}");
     assert!(s2p.contains("xtest") || e2p.contains("xtest"), "BT2 纯文本应提到 xtest:\nstdout={s2p}\nstderr={e2p}");
     assert!(
-        e2p.contains("2") && (e2p.contains("没有运行") || e2p.contains("skip")),
+        e2p.contains("2") && e2p.contains("did not run"),
         "BT2 纯文本 stderr 应说明有几个没有运行: {e2p}"
     );
 
@@ -294,8 +294,8 @@ strand Proxy @1 {
     assert_eq!(failures.len(), 1, "BT7 应有 1 条失败记录: {text}");
     let fail_text = failures[0]["text"].as_str().unwrap_or("");
     assert!(
-        fail_text.contains("xtest") && !fail_text.contains("没有说明原因"),
-        "BT7 失败原因应说明缺 xtest 且不含“没有说明原因”: {text}"
+        fail_text.contains("xtest") && !fail_text.contains("did not say why") && !fail_text.contains("没有说明原因"),
+        "BT7 失败原因应说明缺 xtest 且不含无原因兜底: {text}"
     );
 
     drop(tools);

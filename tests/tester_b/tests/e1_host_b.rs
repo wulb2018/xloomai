@@ -59,7 +59,7 @@ fn e1_host_b1_build_activate_order_and_missing_provider() {
     let missing = xhost(&[&bumper]);
     assert_eq!(code(&missing), 1, "{}", both(&missing));
     let text = both(&missing);
-    assert!(text.contains("等待依赖"), "{text}");
+    assert!(text.contains("waits for dependency"), "{text}");
     assert!(stdout(&missing).contains("Removed"), "{}", stdout(&missing));
     removed_unmap_ok(&stdout(&missing));
     let _ = std::fs::remove_dir_all(&dir);
@@ -219,7 +219,7 @@ fn e1_host_b5_unweave_order_unmap_wait_and_legacy_list() {
     assert_eq!(code(&waited), 1, "{}", both(&waited));
     let wait_text = both(&waited);
     assert!(
-        wait_text.contains("等待") || wait_text.contains("尚未"),
+        wait_text.contains("still waits") || wait_text.contains("not active yet"),
         "{wait_text}"
     );
 
@@ -262,7 +262,7 @@ fn e1_host_b5_unweave_order_unmap_wait_and_legacy_list() {
     );
     let hang_text = both(&hang);
     assert!(
-        hang_text.contains("超时") || hang_text.contains("等待"),
+        hang_text.contains("timed out") || hang_text.contains("still waits"),
         "{hang_text}"
     );
     assert!(stdout(&hang).contains("Removed"), "{}", stdout(&hang));

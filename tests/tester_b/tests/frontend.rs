@@ -109,17 +109,17 @@ fn parse_prints_the_syntax_tree() {
 #[test]
 fn cases_rejects_bad_headers() {
     let samples = [
-        ("tests/tester_b/meta/no-case.x", "缺少 `// case: 说明`"),
-        ("tests/tester_b/meta/bad-code.x", "错误码格式不对"),
-        ("tests/tester_b/meta/ok-and-error.x", "`expect: ok` 不能和 `expect: error` 同时出现"),
-        ("tests/tester_b/meta/no-expect.x", "缺少 `// expect: ...`"),
+        ("tests/tester_b/meta/no-case.x", "`// case: description` is missing"),
+        ("tests/tester_b/meta/bad-code.x", "the error code in"),
+        ("tests/tester_b/meta/ok-and-error.x", "`expect: ok` and `expect: error` cannot be used together"),
+        ("tests/tester_b/meta/no-expect.x", "`// expect: ...` is missing"),
     ];
     for (path, reason) in samples {
         let out = run_x(&["cases", path]);
         assert_eq!(out.status.code(), Some(1), "{path}");
         let text = String::from_utf8(out.stdout).expect("输出应该是 UTF-8");
         assert!(text.contains("FAIL"), "{path}: {text}");
-        assert!(text.contains("用例头格式错误"), "{path}: {text}");
+        assert!(text.contains("the case header is malformed"), "{path}: {text}");
         assert!(text.contains(reason), "{path} 应该说明 {reason}，实际：{text}");
     }
 }

@@ -233,7 +233,7 @@ fn i2_162_mcp_deadlines_concurrency_stop_and_errors() {
         "MD1 slow_sse exceeded deadline budget too much: {elapsed:?}"
     );
     assert!(
-        slow_err.contains("不再等了") || slow_err.contains("秒"),
+        slow_err.contains("stopped waiting") || slow_err.contains("seconds"),
         "MD1 unexpected timeout message: {slow_err}"
     );
 
@@ -254,7 +254,7 @@ fn i2_162_mcp_deadlines_concurrency_stop_and_errors() {
         .call("bad_json", json!({}), Duration::from_secs(3))
         .expect_err("bad_json must fail");
     assert!(
-        ejson.contains("读不懂") && !ejson.contains("500"),
+        ejson.contains("cannot read the server's answer") && !ejson.contains("500"),
         "MD4 bad_json error: {ejson}"
     );
 
@@ -275,7 +275,7 @@ fn i2_162_mcp_deadlines_concurrency_stop_and_errors() {
         t_stop.elapsed()
     );
     assert!(
-        stopped_err.contains("停掉"),
+        stopped_err.contains("already stopped"),
         "MD5 stopped error should report stopped: {stopped_err}"
     );
     assert!(!srv.is_running());
@@ -284,7 +284,7 @@ fn i2_162_mcp_deadlines_concurrency_stop_and_errors() {
     let after_stop = srv
         .call("echo", json!({"msg": "after"}), Duration::from_secs(2))
         .expect_err("post-stop call must fail");
-    assert!(after_stop.contains("停掉"), "MD5 post-stop error: {after_stop}");
+    assert!(after_stop.contains("already stopped"), "MD5 post-stop error: {after_stop}");
 
     stop_flag.store(1, Ordering::Relaxed);
     let _ = server_thread.join();

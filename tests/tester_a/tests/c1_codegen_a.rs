@@ -89,7 +89,7 @@ b0(v0: i64, v1: i64):
     let xs = dir.join("lib.xs");
     let link_err = x_codegen::build(&lib_unit, &xs).unwrap_err().to_string();
     assert!(
-        link_err.contains("库单元") || link_err.contains(".obj"),
+        link_err.contains("library unit") || link_err.contains(".obj"),
         "库单元不能生成线镜像: {link_err}"
     );
     let _ = fs::remove_dir_all(&dir);

@@ -91,7 +91,7 @@ pub interface Unused @1 {
 
     let unused_impls = code.implementations("api.x", 8, "Unused");
     assert!(
-        unused_impls.as_ref().map(|s| s.contains("没有") || s.is_empty()).unwrap_or(true),
+        unused_impls.as_ref().map(|s| s.contains("no strand provides") || s.is_empty()).unwrap_or(true),
         "IM4/IM7 无人实现的接口应清楚说明: {unused_impls:?}"
     );
 
@@ -141,7 +141,7 @@ fn i2_pdf_pf1_to_pf5_and_pf7() {
         ] {
             let err = r.expect_err("PF7 Linux 应报错");
             assert!(
-                err.contains("这个系统上还不能看 PDF"),
+                err.contains("reading PDF files is not supported on this system yet"),
                 "PF7 报错文字不符: {err}"
             );
         }

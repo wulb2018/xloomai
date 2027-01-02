@@ -82,10 +82,10 @@ fn v8_check_human_json_exit_codes_and_lower_with_warning() {
         String::from_utf8_lossy(&out_w.stderr)
     );
     assert_eq!(out_w.status.code(), Some(0), "只有警告时退出码应为 0:\n{text_w}");
-    assert!(text_w.contains("警告 X0460:"), "人读格式应含 警告 X0460::\n{text_w}");
+    assert!(text_w.contains("warning X0460:"), "人读格式应含 warning X0460::\n{text_w}");
     assert!(
-        text_w.contains("没有错误，有 1 个警告"),
-        "汇总应写 没有错误，有 1 个警告:\n{text_w}"
+        text_w.contains("no errors, 1 warning"),
+        "汇总应写 no errors, 1 warning:\n{text_w}"
     );
 
     // --json 含 "severity":"warning"
@@ -113,8 +113,8 @@ fn v8_check_human_json_exit_codes_and_lower_with_warning() {
     );
     assert_eq!(out_b.status.code(), Some(1), "有错误时退出码应为 1:\n{text_b}");
     assert!(
-        text_b.contains("共 1 个错误、1 个警告"),
-        "汇总应写 共 1 个错误、1 个警告:\n{text_b}"
+        text_b.contains("1 error, 1 warning"),
+        "汇总应写 1 error, 1 warning:\n{text_b}"
     );
 
     let out_bj = Command::new(&x)
