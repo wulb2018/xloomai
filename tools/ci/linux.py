@@ -114,7 +114,21 @@ def main():
             report("error", "Counter", text[-3000:])
             ok = False
     code, text = run("cargo", "test", "--locked", "--workspace", "--no-fail-fast")
-    return 0 if compare(code, text, known) and ok else 1
+    ok = compare(code, text, known) and ok
+    # 单文件验收单独报告，不用环境名单豁免，也不因别的测试失败而跳过。
+    for title, args in [
+        ("A3 x_seal and xhost", ["cargo", "test", "--locked", "-p", "x_seal", "-p", "xhost"]),
+        ("A3 CLI", ["cargo", "test", "--locked", "-p", "x", "--test", "run"]),
+        ("Linux executable", ["bash", "tools/ci/linux-exe.sh", "target/debug"]),
+    ]:
+        code, text = run(*args)
+        if code:
+            report("error", title, text[-3000:])
+            ok = False
+        else:
+            lines = [s for s in text.splitlines() if s.startswith(("test result:", "ok A"))]
+            report("notice", title, "\n".join(lines))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

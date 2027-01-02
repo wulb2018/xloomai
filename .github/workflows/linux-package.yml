@@ -6,6 +6,8 @@ on:
     branches: [test, linux]
     paths:
       - tools/release/**
+      - runtime/seal/**
+      - tools/ci/linux-exe.sh
       - .github/workflows/linux-package.yml
   workflow_dispatch:
 
@@ -59,6 +61,9 @@ jobs:
           check Pack python3 tools/release/linux_package.py pack "$bin" "$GITHUB_SHA" "$dir" "$archive"
           check Smoke bash tools/release/smoke-linux.sh "$archive"
           echo "::notice title=Smoke tests::AlmaLinux 8, Debian 12 slim, Ubuntu 22.04, Fedora latest and HTTPS passed"
+          check Extract tar -xzf "$archive" -C "$work"
+          check A10 bash tools/ci/linux-exe.sh "$dir" A10
+          echo "::notice title=Linux executable::ok A10 on AlmaLinux 8"
           echo "linux_bin=$bin" >> "$GITHUB_OUTPUT"
         id: build
       # v7.0.2
