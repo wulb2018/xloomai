@@ -411,8 +411,26 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         match &value.kind {
             ExprKind::Paren(x) => self.local_constructor(x),
             ExprKind::List(xs) => xs.iter().all(|x| self.local_constructor(x)),
+            ExprKind::Record { fields, rest: None, .. } => fields.iter().all(|(_, x)| self.local_constructor(x)),
+            ExprKind::Call { args, .. } if matches!(self.cx.typed.calls.get(&key(value)), Some(Callee::Variant { .. })) => {
+                args.iter().all(|a| self.local_constructor(&a.value))
+            }
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Bool(_) => true,
             _ => matches!(self.cx.typed.calls.get(&key(value)), Some(Callee::Prelude(n)) if n == "Map.new" || n == "copy"),
+        }
+    }
+
+    /// 同层写入时，fresh 的内容可能来自外层或线（如 pop、remove）。保留转交，
+    /// 但整个容器在下次整换前都不能按本层的主人提前释放。跨层写入由 placed 重新安置。
+    pub fn note_part(&mut self, base: &Expr, value: &Expr, v: V, ty: &Ty) {
+        if !v.fresh || !self.cx.tys.has_mut_heap(ty) || self.local_constructor(value) {
+            return;
+        }
+        let Some(root) = crate::steady::root(self, base).and_then(|n| self.lookup(n)) else { return };
+        if root.level == self.rounds.len() {
+            if let Some(mine) = root.mine {
+                self.set_flag(&mine, false);
+            }
         }
     }
 
@@ -1396,6 +1414,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             self.check_written(key.v, &k, crate::tools::arg_of(Some(&a), "Map", 0),
                                 &format!("the key put into `{}`", crate::limits::place_text(base)));
                         }
+                        self.note_part(base, value, v, &val);
                         self.map_put(base, p, key, v, &k, &val, dest.is_some());
                         return;
                     }
@@ -1421,6 +1440,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             if let Some(mine) = self.lookup(n).and_then(|b| b.mine) {
                 self.set_flag(&mine, !v.fresh || inner.is_some() || self.local_constructor(value));
             }
+        } else {
+            self.note_part(target, value, v, &pt);
         }
         if inner.is_some() {
             let src = self.to_mem(v.v, &pt);

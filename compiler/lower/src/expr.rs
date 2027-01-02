@@ -2217,7 +2217,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(key.v, k, arg_of(Some(a), "Map", 0), &format!("the key put into `{what}`"));
             self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("the value put into `{what}`"));
         }
-        if let Some(value) = value {
+        if let (Some(value), Some(a)) = (value, args[1]) {
+            self.note_part(base, a, value, v);
             self.map_put(base, p, key, value, k, v, dest.is_some());
             return V::z();
         }
@@ -2342,6 +2343,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(key.v, k, arg_of(Some(&a), "Map", 0), &format!("the key put into `{what}`"));
             self.check_written(result.v, v, arg_of(Some(&a), "Map", 1), &format!("the value put into `{what}`"));
         }
+        self.note_part(base, body, result, v);
         self.map_put(base, p, key, result, k, v, false);
         V::z()
     }
@@ -3057,6 +3059,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let at = self.indexes(base);
                 let v = self.towards(dest, a0?, et);
                 check(self, v.v);
+                self.note_part(base, a0?, v, et);
                 let p = self.place_at(base, &mut at.into_iter())?;
                 let o = self.own_value(p.own);
                 let val = if dest.is_some() { v.v } else { self.placed(p.own, v, et) };
@@ -3069,6 +3072,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let Val::S(i) = self.expr_to(a0?, &Ty::Int(IntK::I64)).v else { return None };
                 let v = self.towards(dest, item?, et);
                 check(self, v.v);
+                self.note_part(base, item?, v, et);
                 let p = self.place_at(base, &mut at.into_iter())?;
                 let o = self.own_value(p.own);
                 let val = if dest.is_some() { v.v } else { self.placed(p.own, v, et) };

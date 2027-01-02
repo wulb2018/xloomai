@@ -14,3 +14,4 @@
 | A8 | tools/bench 全部程序改前改后输出相同，时间退化超过 5% 的单独复量。 |
 | A9 | 跑 x_lower、x 和两组 x cases，逐项对照基线。 |
 | A10 | get、match get、values 绑定期间替换同键；新值引用旧项、update 原样返回、remove 后重插。旧值无变化。再试列表元素和多层容器。 |
+| A11 | 外层列表、线字段或可变方法交出的容器，经 push、insert、下标、update、字段放进同层局部变量。内层换项和整换，跨 wait 也要保留旧值且不断线。见 CLI 的 replacing_parts_taken_from_other_owners。 |
