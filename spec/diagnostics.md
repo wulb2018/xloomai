@@ -152,7 +152,7 @@ relight.x:9:1: error X0012: the indentation of line 9 says that the block opened
 | X0331 | 义 | 调用了不能调用的东西，或者把函数当作值 |
 | X0340 | 义 | 有返回类型的函数可能走到结尾也没有 `return` |
 | X0341 | 义 | `else` 块可能走到结尾（必须 `return`、`fail`、`break` 或 `continue`） |
-| X0342 | 义 | `break` / `continue` 写在了循环以外 |
+| X0342 | 义 | `break` / `continue` 写在了循环以外，或者没有这个标签的循环 |
 | X0350 | 义 | `?` 传出的错误类型不在函数签名里 |
 | X0351 | 义 | `?` / `else` 用在了不是 `Option` / `Result` 的值上 |
 | X0352 | 义 | 所在函数的返回类型不能接住 `?` 传出的东西 |

@@ -133,6 +133,7 @@ impl Flow {
 }
 
 struct Loop {
+    label: Option<String>,
     breaks: Flow,
     repeats: Flow,
 }
@@ -242,11 +243,11 @@ impl<'a> Check<'a, '_> {
         self.fence = old;
     }
 
-    fn loop_body(&mut self, body: &'a Block) {
+    fn loop_body(&mut self, label: &Option<Ident>, body: &'a Block) {
         let mut exit = self.flow.clone(); // 可能一次也不执行
-        self.loops.push(Loop { breaks: Flow::unreachable(), repeats: Flow::unreachable() });
+        self.loops.push(Loop { label: label.as_ref().map(|id| id.name.clone()), breaks: Flow::unreachable(), repeats: Flow::unreachable() });
         self.block(body);
-        let Loop { breaks, mut repeats } = self.loops.pop().unwrap();
+        let Loop { breaks, mut repeats, .. } = self.loops.pop().unwrap();
         repeats.join(&self.flow);
         for r in &self.bindings {
             let id = key(r.binding);
@@ -306,17 +307,20 @@ impl<'a> Check<'a, '_> {
                 out.join(&self.flow);
                 self.flow = out;
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { label, cond, body } => {
                 self.expr(cond.value());
-                self.loop_body(body);
+                self.loop_body(label, body);
             }
-            StmtKind::For { iter: cond, body, .. } => {
-                self.expr(cond);
-                self.loop_body(body);
+            StmtKind::For(f) => {
+                self.expr(&f.iter);
+                if let Some(step) = &f.step {
+                    self.expr(step);
+                }
+                self.loop_body(&f.label, &f.body);
             }
-            StmtKind::Break | StmtKind::Continue => {
-                if let Some(lp) = self.loops.last_mut() {
-                    if matches!(&s.kind, StmtKind::Break) {
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                if let Some(lp) = self.loops.iter_mut().rev().find(|lp| label.as_ref().is_none_or(|id| lp.label.as_ref() == Some(&id.name))) {
+                    if matches!(&s.kind, StmtKind::Break(_)) {
                         lp.breaks.join(&self.flow);
                     } else {
                         lp.repeats.join(&self.flow);

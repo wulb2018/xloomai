@@ -1313,8 +1313,26 @@ impl Parser {
         r
     }
 
+    fn loop_name(&mut self) -> PResult<Option<Ident>> {
+        if self.at_ident("_") {
+            self.bump();
+            Ok(None)
+        } else {
+            self.value_name("loop variable").map(Some)
+        }
+    }
+
     fn stmt_inner(&mut self, tool_top: bool) -> PResult<Stmt> {
         let pos = self.pos();
+        let label = if matches!(self.peek(), Tok::Ident(_)) && self.peek_n(1) == &Tok::P(P::Colon)
+            && matches!(self.peek_n(2), Tok::Kw(Kw::For | Kw::While)) && self.peek_at(2).line == pos.line
+        {
+            let name = self.value_name("loop label")?;
+            self.bump();
+            Some(name)
+        } else {
+            None
+        };
         // resource 是上下文词。复用 const 的解包、fire 和补偿语法，不改变同名变量和函数。
         let resource = self.at_ident("resource") && matches!(self.peek_n(1), Tok::Ident(_)) && matches!(self.peek_n(2), Tok::P(P::Eq));
         let head = if resource { Tok::Kw(Kw::Const) } else { self.peek().clone() };
@@ -1359,17 +1377,24 @@ impl Parser {
             Tok::Kw(Kw::If) => self.if_stmt()?,
             Tok::Kw(Kw::For) => {
                 self.bump();
-                let var = self.value_name("loop variable")?;
+                let first = self.loop_name()?;
+                let second = if self.eat_p(P::Comma) { Some(self.loop_name()?) } else { None };
                 self.expect_kw(Kw::In)?;
                 let iter = self.expr()?;
+                let step = if self.at_ident("step") {
+                    self.bump();
+                    Some(self.expr()?)
+                } else {
+                    None
+                };
                 let body = self.block()?;
-                StmtKind::For { var, iter, body }
+                StmtKind::For(Box::new(ForLoop { label, first, second, iter, step, body }))
             }
             Tok::Kw(Kw::While) => {
                 self.bump();
                 let cond = self.cond()?;
                 let body = self.block()?;
-                StmtKind::While { cond, body }
+                StmtKind::While { label, cond, body }
             }
             Tok::Kw(Kw::Trial) => {
                 self.bump();
@@ -1400,11 +1425,11 @@ impl Parser {
             }
             Tok::Kw(Kw::Break) => {
                 self.bump();
-                StmtKind::Break
+                StmtKind::Break(if matches!(self.peek(), Tok::Ident(_)) { Some(self.value_name("loop label")?) } else { None })
             }
             Tok::Kw(Kw::Continue) => {
                 self.bump();
-                StmtKind::Continue
+                StmtKind::Continue(if matches!(self.peek(), Tok::Ident(_)) { Some(self.value_name("loop label")?) } else { None })
             }
             Tok::Kw(Kw::Require) => {
                 if self.trial_depth == 0 {

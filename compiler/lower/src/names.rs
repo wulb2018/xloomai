@@ -131,11 +131,14 @@ impl Walk<'_> {
                         self.block(b);
                     }
                 }
-                StmtKind::For { iter, body, .. } => {
-                    self.expr(iter);
-                    self.apart(|me| me.block(body));
+                StmtKind::For(f) => {
+                    self.expr(&f.iter);
+                    if let Some(step) = &f.step {
+                        self.expr(step);
+                    }
+                    self.apart(|me| me.block(&f.body));
                 }
-                StmtKind::While { cond, body } => self.apart(|me| {
+                StmtKind::While { cond, body, .. } => self.apart(|me| {
                     me.expr(cond.value());
                     me.block(body);
                 }),

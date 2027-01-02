@@ -207,22 +207,34 @@ for const i of [1] {
 }
 
 == f.for_range_fn X0170
-to count write `for i in 0..n {` (without n), or `0..=n` with n
+write `for i in 0..n {` without n, `0..=n` with n, or `0..n step 2` for every other number
 for i in range(3) {
     log("\{i}")
 }
 
 == f.for_enum X0020
-`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`
+write `for i, x in xs {` for positions or `for k, v in m {` for a map, without parentheses
 for (i, x) in [1].enumerate() {
     log("\{i}\{x}")
 }
 
 == f.for_pair X0020
-`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`
+write `for i, x in xs {` for positions or `for k, v in m {` for a map, without parentheses
 const m: Map[String, I64] = Map.new()
-for k, v in m {
+for (k, v) in m {
     log("\{k}\{v}")
+}
+
+== f.for_stride X0020
+to count in steps write `for i in 0..n step 2 {`
+for i in 0..10 by 2 {
+    log("\{i}")
+}
+
+== f.for_down X0020
+to count down write `for i in (0..=n).reversed() {`
+for i in 10 downto 0 {
+    log("\{i}")
 }
 
 == f.semicolon X0021 改

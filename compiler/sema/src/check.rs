@@ -1855,7 +1855,7 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     fn diverges(b: &Block) -> bool {
         b.stmts.iter().any(|s| match &s.kind {
-            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
+            StmtKind::Return(_) | StmtKind::Break(_) | StmtKind::Continue(_) => true,
             StmtKind::Expr { expr, undo: None } => Self::expr_diverges(expr),
             StmtKind::Hold(body) => Self::diverges(body),
             StmtKind::If { arms, else_: Some(e) } => arms.iter().all(|(_, b)| Self::diverges(b)) && Self::diverges(e),
@@ -2041,8 +2041,8 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.block(b);
                 }
             }
-            StmtKind::For { var, iter, body } => self.for_(var, iter, body),
-            StmtKind::While { cond, body } => {
+            StmtKind::For(f) => self.for_(f),
+            StmtKind::While { cond, body, .. } => {
                 self.push();
                 self.cond(cond);
                 self.loops += 1;
@@ -2059,9 +2059,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::Hold(b) => self.block(b),
             StmtKind::During(d) => self.during_block(d),
             StmtKind::Return(v) => self.ret(v.as_ref(), s.pos),
-            StmtKind::Break | StmtKind::Continue => {
-                if self.loops == 0 {
-                    let kw = if matches!(s.kind, StmtKind::Break) { "break" } else { "continue" };
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                if label.is_none() && self.loops == 0 {
+                    let kw = if matches!(s.kind, StmtKind::Break(_)) { "break" } else { "continue" };
                     self.report(diag("X0342", s.pos, format!("`{kw}` can only be used in for / while")).hint("to end the function use return"));
                 }
             }
@@ -2108,7 +2108,9 @@ impl<'c, 'w> Fx<'c, 'w> {
                 self.body = Body { pay: saved.pay, fire: saved.fire, reweave: saved.reweave, strand_code: saved.strand_code, ..Body::new(Kind::Apply, Ty::Unit) };
                 self.push();
                 self.bind(&binding.name, t, false, "an apply binding");
+                let saved_loops = std::mem::take(&mut self.loops);
                 self.block(body);
+                self.loops = saved_loops;
                 self.pop();
                 self.body = saved;
             }
@@ -2198,51 +2200,84 @@ impl<'c, 'w> Fx<'c, 'w> {
         );
     }
 
-    fn for_(&mut self, var: &'w Ident, iter: &'w Expr, body: &'w Block) {
+    fn for_(&mut self, f: &'w ForLoop) {
+        let iter = &f.iter;
+        let body = &f.body;
         let many = self.many_iter(iter);
         if let Some(k) = &many {
             self.typed.many.insert(key(iter), k.clone());
             self.handle_base(iter);
         }
-        let vt = match &iter.kind {
-            ExprKind::Binary { op: BinOp::Range | BinOp::RangeIncl, lhs, rhs } => {
-                let (l, r) = self.operands(lhs, rhs, None);
-                if self.same(&l, &r, iter.pos) {
-                    let z = self.zonk(&l);
-                    if !matches!(z, Ty::Int(_) | Ty::Unknown) {
-                        self.report(diag("X0320", iter.pos, format!("both ends of a range must be integers, this is {z}")));
+        let mut second = Ty::Unknown;
+        let range = for_range(iter);
+        let vt = if let Some(ForRange { lo: lhs, hi: rhs, .. }) = range {
+            if f.second.is_some() {
+                self.report(diag("X0320", iter.pos, "a range gives one value at a time, so it takes one name"));
+            }
+            let (l, r) = self.operands(lhs, rhs, None);
+            if self.same(&l, &r, iter.pos) {
+                let z = self.zonk(&l);
+                if !matches!(z, Ty::Int(_) | Ty::Unknown) {
+                    self.report(diag("X0320", iter.pos, format!("both ends of a range must be integers, this is {z}")));
+                }
+                z
+            } else {
+                Ty::Unknown
+            }
+        } else {
+            let t = self.expr(iter, None);
+            match self.zonk(&t) {
+                Ty::List(x) if f.second.is_some() => {
+                    second = *x;
+                    I64
+                }
+                Ty::List(x) => *x,
+                Ty::Map(k, v) if f.second.is_some() => {
+                    second = *v;
+                    *k
+                }
+                t @ Ty::Iface(_) if many.is_some() => {
+                    if f.second.is_some() {
+                        self.report(diag("X0320", iter.pos, "a dependency with many strands takes one name"));
                     }
-                    z
-                } else {
+                    t
+                }
+                Ty::Unknown | Ty::Never => Ty::Unknown,
+                Ty::Map(..) => {
+                    self.report(diag("X0320", iter.pos, "for cannot go over a Map directly").hint("write `for key, value in m`, or go over `m.keys()` or `m.values()`"));
+                    Ty::Unknown
+                }
+                Ty::Str => {
+                    self.report(diag("X0320", iter.pos, "for cannot go over a String directly").hint("to go over the characters use `s.chars()`"));
+                    Ty::Unknown
+                }
+                other => {
+                    self.report(diag("X0320", iter.pos, format!("for can only go over a List, a Map or a range (a..b), this is {other}")));
                     Ty::Unknown
                 }
             }
-            _ => {
-                let t = self.expr(iter, None);
-                match self.zonk(&t) {
-                    Ty::List(x) => *x,
-                    t @ Ty::Iface(_) if many.is_some() => t,
-                    Ty::Unknown | Ty::Never => Ty::Unknown,
-                    Ty::Map(..) => {
-                        self.report(diag("X0320", iter.pos, "for cannot go over a Map directly").hint("go over `m.keys()` or `m.values()`"));
-                        Ty::Unknown
-                    }
-                    Ty::Str => {
-                        self.report(diag("X0320", iter.pos, "for cannot go over a String directly").hint("to go over the characters use `s.chars()`"));
-                        Ty::Unknown
-                    }
-                    other => {
-                        self.report(diag("X0320", iter.pos, format!("for can only go over a List or a range (a..b), this is {other}")));
-                        Ty::Unknown
-                    }
+        };
+        if let Some(step) = &f.step {
+            if range.is_none() {
+                self.report(diag("X0320", step.pos, "`step` only works on a range"));
+                self.expr(step, None);
+            } else {
+                self.check(step, &vt);
+                if lit_value(step).is_some_and(|n| n <= 0) {
+                    self.report(diag("X0320", step.pos, "`step` must be greater than 0"));
                 }
             }
-        };
+        }
         self.loops += 1;
         self.push();
-        self.bind(&var.name, vt, false, "a for variable");
-        if let Some(l) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
-            l.many = many;
+        if let Some(var) = &f.first {
+            self.bind(&var.name, vt, false, "a for variable");
+            if let Some(l) = self.scopes.last_mut().and_then(|s| s.last_mut()) {
+                l.many = many;
+            }
+        }
+        if let Some(Some(var)) = &f.second {
+            self.bind(&var.name, second, false, "a for variable");
         }
         self.block(body);
         self.pop();

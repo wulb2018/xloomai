@@ -394,6 +394,7 @@ impl State {
             "initialize" => self.initialize(),
             "textDocument/hover" => or_null(self.hover(p)),
             "textDocument/definition" => or_null(self.definition(p)),
+            "textDocument/rename" => or_null(self.rename_label(p)),
             "textDocument/implementation" => or_null(self.implementation(p)),
             "textDocument/references" => or_null(self.references(p)),
             "textDocument/documentHighlight" => or_null(self.highlight(p)),
@@ -414,6 +415,7 @@ impl State {
                 "textDocumentSync": { "openClose": true, "change": 1, "save": true },
                 "hoverProvider": true,
                 "definitionProvider": true,
+                "renameProvider": true,
                 "implementationProvider": true,
                 "referencesProvider": true,
                 "documentHighlightProvider": true,
@@ -454,6 +456,32 @@ impl State {
         let (iface, member) = iface_of(&a.view.p, &a.ix.at(a.pos)?.sym)?;
         let all = providers(&a.view.p, &iface, member);
         Some(all.iter().filter_map(|s| a.view.place(s)).filter_map(|(f, pos, len)| self.location(&a.view, f, pos, len)).collect())
+    }
+
+    /// 标签和变量不共用名字。只改该声明指向的用处，不允许和内外层重名。
+    fn rename_label(&mut self, p: &Value) -> Option<Value> {
+        let name = p["newName"].as_str()?;
+        if !x_syntax::parser::is_snake(name) || x_syntax::token::Kw::from_str(name).is_some() {
+            return None;
+        }
+        let a = self.at(p)?;
+        let sym = &a.ix.at(a.pos)?.sym;
+        let Sym::Local(_, pos) = sym else { return None };
+        if a.ix.local(*pos)?.what != "loop label" {
+            return None;
+        }
+        for (outer, inner) in &a.ix.nested_labels {
+            if (outer == pos && a.ix.local(*inner)?.name == name) || (inner == pos && a.ix.local(*outer)?.name == name) {
+                return None;
+            }
+        }
+        let mut edits = Vec::new();
+        for o in a.ix.occs.iter().filter(|o| o.sym == *sym) {
+            let loc = self.location(&a.view, a.f, o.pos, o.len)?;
+            edits.push(json!({ "range": loc["range"], "newText": name }));
+        }
+        let uri = p["textDocument"]["uri"].as_str()?;
+        Some(json!({ "changes": { (uri): edits } }))
     }
 
     fn references(&mut self, p: &Value) -> Option<Value> {
@@ -884,6 +912,32 @@ mod tests {
         // 不是接口的名字没有实现。
         assert_eq!(pack.ask(&mut st, "implementation", "api/api.x", "Book"), ["null"]);
         assert_eq!(pack.ask(&mut st, "implementation", "wood/wood.x", "n: I64"), ["null"]);
+    }
+
+    #[test]
+    fn loop_labels_and_pairs() {
+        let src = "fn visit(xs: List[String]) {\n    outer: for outer, x in xs {\n        inner: while true {\n            if outer == 0 {\n                break inner\n            }\n            continue outer\n        }\n    }\n}\n";
+        let pack = Pack::new("labels", &[("v/v.x", src)]);
+        let mut st = State::default();
+        assert_eq!(pack.ask(&mut st, "definition", "v/v.x", "outer\n"), ["v.x:2 outer: for outer, x in xs {"]);
+        let path = normalize(&pack.0.join("v/v.x"));
+        let uri = uri::from_path(&path);
+        let q = |line: usize, character: usize| json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+        st.set(path.clone(), &uri, src.to_string(), 0);
+        for (name, ty) in [("outer,", "I64"), ("x in", "String")] {
+            let at = src.lines().nth(1).unwrap().find(name).unwrap();
+            let shown = st.request("textDocument/hover", &q(1, at)).unwrap().to_string();
+            assert!(shown.contains(ty), "{shown}");
+        }
+        let mut rename = q(6, 21);
+        rename["newName"] = json!("rows");
+        let edits = st.request("textDocument/rename", &rename).unwrap();
+        assert_eq!(edits["changes"][&uri].as_array().unwrap().len(), 2, "{edits}");
+        rename["newName"] = json!("inner");
+        assert!(st.request("textDocument/rename", &rename).unwrap().is_null());
+        st.set(path, &uri, src.replace("break inner", "break "), 1);
+        let all = st.request("textDocument/completion", &q(4, 22)).unwrap().to_string();
+        assert!(all.contains("\"inner\"") && all.contains("\"outer\""), "{all}");
     }
 
     /// `many` 的依赖：循环变量就是其中一根线的句柄，`.` 后面列得出接口的成员，也能转到实现。

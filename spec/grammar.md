@@ -453,7 +453,7 @@ Stmt = ConstDecl
      | Place "<~" Expr NL
      | If NL | For NL | While NL | Trial NL | Hold NL | During NL | Reweave NL
      | "return" [ Expr ] NL
-     | "break" NL | "continue" NL
+     | "break" [ IDENT ] NL | "continue" [ IDENT ] NL
      | "require" Expr NL
      | "expect" Expr NL
      | "wait" Expr NL                            // 等一段时间；等字段变化见 6.5
@@ -478,13 +478,17 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 
 ```
 If     = "if" Cond Block { "else" "if" Cond Block } [ "else" Block ]
-For    = "for" IDENT "in" Expr Block
-While  = "while" Cond Block
+For      = [ Label ] "for" LoopName [ "," LoopName ] "in" Expr [ "step" Expr ] Block
+While    = [ Label ] "while" Cond Block
+Label    = IDENT ":"
+LoopName = IDENT | "_"
 Cond   = Expr | "const" IDENT "=" Expr
 Trial  = "trial" Block [ "otherwise" Block ]
 Hold   = "hold" Block
 During = "during" IDENT Block
 ```
+
+`break`、`continue` 后面可以写标签，表示跳出或继续那一层循环。标签只能用在它那个循环里面。`step` 不是关键字，只在 `for` 的这个位置有特别的意思。
 
 `if const 名字 = 值` 取出 `Option` 里的值：是 `some` 就执行这一块，名字只在这一块里看得见。`while const` 每一圈重新求值，是 `none` 就结束。规则见 types.md 6.5。
 

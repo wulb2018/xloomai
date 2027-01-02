@@ -184,7 +184,8 @@ impl<'w> Found<'w> {
                 arms.iter().for_each(|(_, b)| self.block(b));
                 else_.iter().for_each(|b| self.block(b));
             }
-            StmtKind::For { body, .. } | StmtKind::While { body, .. } | StmtKind::Hold(body) => self.block(body),
+            StmtKind::For(f) => self.block(&f.body),
+            StmtKind::While { body, .. } | StmtKind::Hold(body) => self.block(body),
             StmtKind::Trial { body, otherwise } => {
                 self.block(body);
                 otherwise.iter().for_each(|b| self.block(b));

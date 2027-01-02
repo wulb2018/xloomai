@@ -404,7 +404,7 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
             _ => None,
         },
         "the loop variable name" => match &t.tok {
-            Tok::P(P::LParen) if a.toks[a.i..].iter().take_while(|x| x.line == t.line).any(|x| x.tok == Tok::P(P::Comma)) => say(ONE_LOOP_NAME),
+            Tok::P(P::LParen) if a.toks[a.i..].iter().take_while(|x| x.line == t.line).any(|x| x.tok == Tok::P(P::Comma)) => say(TWO_LOOP_NAMES),
             Tok::P(P::LParen) => say("write `for i in 0..n {`"),
             Tok::Kw(Kw::Const | Kw::Var) => {
                 let of = a.toks.get(a.i + 2).filter(|x| word(Some(x)) == "of");
@@ -413,9 +413,11 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
             }
             _ => None,
         },
-        "`in`" if a.is(P::Comma) => say(ONE_LOOP_NAME),
+        "`in`" if a.is(P::Comma) => say(TWO_LOOP_NAMES),
         "`in`" if word(Some(t)) == "of" => swap("write `for x in list {`", span(t, t, "in")),
         "`in`" if a.is(P::Eq) => say("write `for i in 0..n {`"),
+        "`{`" if line(Kw::For) && word(Some(t)) == "downto" => say("to count down write `for i in (0..=n).reversed() {`"),
+        "`{`" if line(Kw::For) && word(Some(t)) == "by" => say("to count in steps write `for i in 0..n step 2 {`"),
         "`{`" => {
             if t.tok == Tok::Kw(Kw::In) {
                 return say(CONTAINS);
@@ -488,7 +490,7 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
 
 const NO_SELF: &str = "leave out self: tools and functions of a strand use the names of its fields directly; write a method of a type as `fn (p: Type) name(param: Type) -> Type {`";
 const CONTAINS: &str = "to look for an item in a list write `xs.contains(x)`, in a map `m.contains(key)`, in a range of numbers `0 <= x and x < 9`";
-const ONE_LOOP_NAME: &str = "`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`";
+const TWO_LOOP_NAMES: &str = "write `for i, x in xs {` for positions or `for k, v in m {` for a map, without parentheses";
 
 /// 文件最外层。
 fn declaration(a: &Around) -> Option<Habit> {

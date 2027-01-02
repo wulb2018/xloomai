@@ -215,17 +215,21 @@ impl<'a> Scan<'a> {
                     self.block(b);
                 }
             }
-            StmtKind::For { var, iter, body } => {
+            StmtKind::For(f) => {
+                let (iter, body) = (&f.iter, &f.body);
                 self.expr(iter);
+                if let Some(step) = &f.step {
+                    self.expr(step);
+                }
                 if self.typed.many.contains_key(&key(iter)) {
-                    self.each.push((var.name.clone(), self.later));
+                    self.each.push((f.first.as_ref().map_or_else(String::new, |v| v.name.clone()), self.later));
                     self.held(EACH, |s| s.block(body));
                     self.each.pop();
                 } else {
                     self.block(body);
                 }
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 self.expr(cond.value());
                 self.block(body);
             }
@@ -267,7 +271,7 @@ impl<'a> Scan<'a> {
                     self.deferred(|s| s.expr(u));
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break(_) | StmtKind::Continue(_) => {}
         }
     }
 

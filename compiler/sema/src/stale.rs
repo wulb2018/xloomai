@@ -444,12 +444,18 @@ impl<'a> Flow<'a> {
                 }
                 self.locals = merge(states);
             }
-            StmtKind::For { var, iter, body } => {
-                let ts = self.value(iter);
-                self.locals.insert(var.name.clone(), ts);
-                self.looping(|f| f.block(body));
+            StmtKind::For(loop_) => {
+                let mut ts = self.value(&loop_.iter);
+                if let Some(step) = &loop_.step {
+                    let step_ts = self.value(step);
+                    ts.extend(step_ts);
+                }
+                for var in loop_.names() {
+                    self.locals.insert(var.name.clone(), ts.clone());
+                }
+                self.looping(|f| f.block(&loop_.body));
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 self.condition(cond);
                 self.looping(|f| {
                     f.block(body);
@@ -480,7 +486,7 @@ impl<'a> Flow<'a> {
                 }
             }
             StmtKind::Expr { expr, .. } => self.expr(expr),
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(None) | StmtKind::Break(_) | StmtKind::Continue(_) => {}
         }
         self.temps.truncate(m);
     }
