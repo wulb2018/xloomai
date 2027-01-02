@@ -2,24 +2,9 @@
 # 验证安装包：解到一个新的目录，环境里只有它和系统自带的程序，照手册第 1 篇从头做一遍。
 #
 #   bash tools/release/verify.sh all <batch>
+#   bash tools/release/verify.sh package <archive.tar.gz>  （仅 Linux）
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-cd "$here/../.."
-[[ $# -ge 2 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || exit 2
-out="$here/out/$2"
-if [[ $(uname -s) == Linux ]]; then
-    if [[ $# == 3 && $1 == linux ]]; then
-        [[ $(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1) == "$3" ]]
-    else
-        python3 "$here/batch.py" verify "$out"
-        python3 "$here/check_docs.py" "$out"
-    fi
-else
-    python -X utf8 "$here/batch.py" verify "$out"
-    python -X utf8 "$here/check_docs.py" "$out"
-fi
-(cd "$out" && sha256sum -c SHA256SUMS)
-
 # 取出手册里写明文件名的代码块（```x hello/hello.x），写成文件。
 files() {
     awk '
@@ -114,7 +99,7 @@ windows() {
 
 linux() {
     local tgz bin base work doc
-    tgz=$(ls "$out"/x-*-linux-x64.tar.gz)
+    tgz="$1"
     base=$(mktemp -d)
     work="$base/新 目录"
     mkdir -p "$work/项目"
@@ -151,6 +136,36 @@ desktop() (
     python -X utf8 "$here/probe.py" "$bin" ide
 )
 
+if [[ ${1:-} == package ]]; then
+    [[ $# == 2 && $(uname -s) == Linux ]] || exit 2
+    linux "$2"
+    exit 0
+fi
+[[ $# -ge 2 && $2 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || exit 2
+linux_bin=
+if [[ $(uname -s) != Linux && ( $1 == all || $1 == linux ) ]]; then
+    if [[ -n ${X_LINUX_BIN:-} ]]; then
+        linux_bin=$(realpath -e "$X_LINUX_BIN")
+    elif ! command -v wsl.exe >/dev/null; then
+        echo 'set X_LINUX_BIN to the linux-bin.tar used for this batch' >&2
+        exit 1
+    fi
+fi
+cd "$here/../.."
+out="$here/out/$2"
+if [[ $(uname -s) == Linux ]]; then
+    if [[ $# == 3 && $1 == linux ]]; then
+        [[ $(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1) == "$3" ]]
+    else
+        python3 "$here/batch.py" verify "$out"
+        python3 "$here/check_docs.py" "$out"
+    fi
+else
+    python -X utf8 "$here/batch.py" verify "$out"
+    python -X utf8 "$here/check_docs.py" "$out"
+fi
+(cd "$out" && sha256sum -c SHA256SUMS)
+
 case "$1" in
     all|windows) windows; desktop ;;
     linux) ;;
@@ -158,7 +173,11 @@ case "$1" in
 esac
 if [[ $1 != windows ]]; then
     if [[ $(uname -s) == Linux ]]; then
-        linux
+        linux "$out"/x-*-linux-x64.tar.gz
+    elif [[ -n $linux_bin ]]; then
+        commit=$(python -X utf8 -c 'import json, sys; sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["commit"])' "$out/release.json")
+        python -X utf8 "$here/linux_package.py" same "$linux_bin" "$commit" "$out"/x-*-linux-x64.tar.gz
+        echo 'Linux: same programs as linux-bin.tar, which was tested when it was built'
     else
         p=$(cygpath -m "$here")
         MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash "/mnt/$(echo "${p%%:*}" | tr 'A-Z' 'a-z')${p#*:}/verify.sh" linux "$2" "$(sha256sum "$out/SHA256SUMS" | cut -d' ' -f1)"
