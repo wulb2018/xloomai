@@ -26,6 +26,7 @@ pub use observation::{ConnectionCounts, GrantCounts, ResourceSnapshot};
 
 use crate::desk::{CommitError, Desk, Permit, Preview};
 use crate::guard::{self, Fault};
+use crate::meter::Meter;
 use crate::iface::{self, IfaceInfo};
 use crate::loader::{Image, Library, LoaderKind, ShadowDir};
 use crate::mapper::MappedImage;
@@ -828,7 +829,7 @@ pub struct Runtime {
     orch: OrchLock,
     tools: Arc<ToolTable>,
     desk: Arc<Desk>,
-    live_region_bytes: Arc<AtomicUsize>,
+    live_region_bytes: Arc<Meter>,
     wakeups: Arc<Wakeups>,
     runtime_no: u32,
     next_token: AtomicU32,
@@ -872,7 +873,7 @@ impl Runtime {
         testing: Option<Arc<v5::testing::Session>>,
     ) -> Result<Runtime, String> {
         let shadow = ShadowDir::new()?;
-        let live_region_bytes = Arc::new(AtomicUsize::new(0));
+        let live_region_bytes = Meter::new();
         let wakeups = Arc::new(Wakeups::default());
         let inner = Arc::new_cyclic(|inner| {
             Mutex::new(Inner {
@@ -1719,13 +1720,21 @@ impl Runtime {
         f.frame = if size == 0 {
             std::ptr::null_mut()
         } else {
-            let p = region.alloc(size, align);
-            if !p.is_null() {
-                unsafe { std::ptr::write_bytes(p, 0, size) };
+            match region.try_alloc(size, align) {
+                Ok(p) => {
+                    unsafe { std::ptr::write_bytes(p, 0, size) };
+                    p
+                }
+                Err(Some(msg)) => {
+                    drop(inner);
+                    self.fail_host(id, msg);
+                    self.fail_activation(id, x_abi::ERR_OOM, None);
+                    return;
+                }
+                Err(None) => std::ptr::null_mut(),
             }
-            p
         };
-        f.memory = Arc::new(Mutex::new(Owner::new(self.live_region_bytes.clone())));
+        f.memory = Arc::new(Mutex::new(Owner::new(self.live_region_bytes.counter())));
         f.region = Some(region);
         let name = f.name.clone();
         inner.events.push(Event::Begin { id, name });
@@ -2326,9 +2335,14 @@ impl Runtime {
         Some(culprit)
     }
 
-    /// 所有线内存区当前占用的字节数；全部拆出后应为 0。
+    /// 限制此运行时所有线合用的内存。只影响以后的申请，不收回已经分配的块。
+    pub fn limit_memory(&self, bytes: usize) {
+        self.live_region_bytes.set_limit(bytes);
+    }
+
+    /// 所有线内存区当前占用的字节数，包括保存数据的副本。全部拆出后应为 0。
     pub fn live_region_bytes(&self) -> usize {
-        self.live_region_bytes.load(Ordering::Relaxed)
+        self.live_region_bytes.live()
     }
 
     pub fn shadow_dir(&self) -> &Path {

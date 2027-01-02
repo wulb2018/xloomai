@@ -9,19 +9,20 @@ use x_execution::{Generations, Reader};
 pub(super) struct Block {
     addr: usize,
     layout: Layout,
-    live: Arc<AtomicUsize>,
+    live: Arc<Meter>,
     /// 用来切小块的。
     cut: bool,
 }
 impl Block {
     /// 内容都是 0。
-    fn new(size: usize, align: usize, live: &Arc<AtomicUsize>) -> Result<Self, String> {
+    fn new(size: usize, align: usize, live: &Arc<Meter>) -> Result<Self, String> {
         let layout = Layout::from_size_align(size.max(1), align).map_err(|_| "invalid allocation layout")?;
+        live.take(layout.size())?;
         let addr = unsafe { alloc_zeroed(layout) } as usize;
         if addr == 0 {
+            live.give(layout.size());
             return Err("the strand is out of memory".into());
         }
-        live.fetch_add(layout.size(), Ordering::Relaxed);
         Ok(Self {
             addr,
             layout,
@@ -34,7 +35,7 @@ impl Drop for Block {
     fn drop(&mut self) {
         spoil(self.addr, self.layout.size());
         unsafe { dealloc(self.addr as *mut u8, self.layout) }
-        self.live.fetch_sub(self.layout.size(), Ordering::Relaxed);
+        self.live.give(self.layout.size());
     }
 }
 /// 开发版里把放掉的内存涂花：还有人在读的话，马上看得出来。
@@ -94,7 +95,7 @@ impl Cuts {
         ((p - 8) as *mut usize).write(p << 16 | size)
     }
     /// 换一个大块，至少装得下 `size`。
-    fn grow(&mut self, size: usize, live: &Arc<AtomicUsize>) -> Result<Block, String> {
+    fn grow(&mut self, size: usize, live: &Arc<Meter>) -> Result<Block, String> {
         let next = (2 * (self.end - self.start)).clamp(LEAST, MOST);
         let mut block = Block::new(next.max(size + 8), 8, live)?;
         block.cut = true;
@@ -148,14 +149,14 @@ impl Room {
 }
 
 pub(super) struct Heap {
-    pub live: Arc<AtomicUsize>,
+    pub live: Arc<Meter>,
     room: Mutex<Room>,
     /// 只有线自己的内存才有。
     generations: Option<Generations<Block>>,
 }
 impl Heap {
     /// 临时主人。
-    pub fn new(live: Arc<AtomicUsize>) -> Arc<Self> {
+    pub fn new(live: Arc<Meter>) -> Arc<Self> {
         Arc::new(Self {
             live,
             room: Mutex::default(),
@@ -163,7 +164,7 @@ impl Heap {
         })
     }
     /// 线自己的内存。
-    pub fn lasting(live: Arc<AtomicUsize>) -> Arc<Self> {
+    pub fn lasting(live: Arc<Meter>) -> Arc<Self> {
         Arc::new(Self {
             live,
             room: Mutex::default(),
@@ -579,7 +580,7 @@ mod tests {
     /// 随机地要、放、清空：各块不重叠，给出去时都是 0，单独放掉的会再用，最后一个字节都不剩。
     #[test]
     fn temporary_blocks() {
-        let live = Arc::new(AtomicUsize::new(0));
+        let live = Meter::new();
         let mut seed = 7u64;
         let mut below = |n: u64| {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -618,15 +619,15 @@ mod tests {
                 }
             }
         }
-        assert!(live.load(Ordering::Relaxed) > 0);
+        assert!(live.live() > 0);
         drop(heap);
-        assert_eq!(live.load(Ordering::Relaxed), 0);
+        assert_eq!(live.live(), 0);
     }
 
     /// 清空以后留着的大块接着用，不再向系统要。
     #[test]
     fn rounds_reuse_the_chunk() {
-        let live = Arc::new(AtomicUsize::new(0));
+        let live = Meter::new();
         let mut heap = Heap::new(live.clone());
         let mut most = 0;
         for round in 0..1000 {
@@ -634,25 +635,25 @@ mod tests {
                 heap.alloc(40, 8).unwrap();
             }
             heap.alloc(9000, 8).unwrap();
-            let now = live.load(Ordering::Relaxed);
+            let now = live.live();
             assert!(round < 5 || now <= most, "grows in every round");
             most = most.max(now);
             Arc::get_mut(&mut heap).unwrap().clear();
         }
-        assert!(live.load(Ordering::Relaxed) < 16 * 1024);
+        assert!(live.live() < 16 * 1024);
     }
 
     /// 线自己的内存：等当时已经开始的激活都结束才回收。
     #[test]
     fn lasting_blocks_wait() {
-        let live = Arc::new(AtomicUsize::new(0));
+        let live = Meter::new();
         let heap = Heap::lasting(live.clone());
         let p = heap.alloc(64, 8).unwrap();
         let reader = heap.enter();
         heap.free(p).unwrap();
-        assert_eq!(live.load(Ordering::Relaxed), 64);
+        assert_eq!(live.live(), 64);
         drop(reader);
-        assert_eq!(live.load(Ordering::Relaxed), 0);
+        assert_eq!(live.live(), 0);
         assert!(heap.free(p).is_err());
     }
 }

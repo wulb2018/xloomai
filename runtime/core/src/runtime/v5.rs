@@ -87,7 +87,7 @@ pub(super) struct Instance {
     pub(super) task: Option<steps::ScopeJob>,
 }
 impl Instance {
-    pub(super) fn new(spec: &Metadata, live: Arc<AtomicUsize>) -> Result<Self, String> {
+    pub(super) fn new(spec: &Metadata, live: Arc<Meter>) -> Result<Self, String> {
         let heap = Heap::lasting(live);
         let state = heap.alloc(spec.info.state_size, spec.info.state_align)?;
         Ok(Self {
