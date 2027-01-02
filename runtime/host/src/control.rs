@@ -1,7 +1,7 @@
 //! `xhost --control`：长期运行，标准输入一行一个 JSON 命令，标准输出一行一个 JSON 回答或事件。
 //! 每个命令在自己的线程上做，谁先做完谁先回答。主线程推进编排、报告事件，收到 stop 就拆出全部的线。
 use serde_json::{json, value::RawValue, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
@@ -9,7 +9,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use x_agent::{Draft, Notice, Resident, Response, Tools};
-use x_runtime::{Allow, Approval, DownCode, Event, Health, Place, Runtime, StrandId};
+use x_runtime::{Allow, Approval, DownCode, Event, Health, Place, Runtime, State, StrandId};
 
 /// 主线程隔多久看一次事件和要不要停。
 pub(crate) const TICK: Duration = Duration::from_millis(50);
@@ -204,6 +204,7 @@ struct Host<'r> {
     draft_ttl: Option<Duration>,
     /// 线的全名和它用过的某一个编号。
     names: Mutex<BTreeMap<String, StrandId>>,
+    bound: Mutex<HashMap<StrandId, Arc<Tools<'r>>>>,
     drafts: Mutex<BTreeMap<u64, Draft<'r>>>,
     /// 一次只做一个 `replace`。
     replacing: Mutex<()>,
@@ -404,6 +405,25 @@ impl<'r> Host<'r> {
         }
         .ok_or_else(|| format!("{strand} was removed"))
     }
+    fn bound(&self, id: StrandId) -> Result<Arc<Tools<'r>>, String> {
+        if self.rt.state(id) == Some(State::Active) {
+            if let Some(tools) = self.bound.lock().unwrap().get(&id).cloned() {
+                return Ok(tools);
+            }
+        }
+        // 编号不会复用。查询运行时和绑定工具时都不持有缓存锁。
+        let tools = Arc::new(Tools::bind(self.rt, id)?);
+        let ids: Vec<_> = self.bound.lock().unwrap().keys().copied().collect();
+        let stale: Vec<_> = ids.into_iter()
+            .filter(|&key| self.rt.state(key) != Some(State::Active))
+            .collect();
+        let mut bound = self.bound.lock().unwrap();
+        for key in stale {
+            bound.remove(&key);
+        }
+        bound.insert(id, tools.clone());
+        Ok(tools)
+    }
     fn call(
         &self,
         strand: &str,
@@ -413,7 +433,7 @@ impl<'r> Host<'r> {
     ) -> Result<Response<'r>, Failure> {
         let id = self.ready(strand)?;
         let result =
-            Tools::bind(self.rt, id).and_then(|t| t.call_within(tool, args, self.draft_ttl, limit));
+            self.bound(id).and_then(|t| t.call_within(tool, args, self.draft_ttl, limit));
         result.map_err(|e| {
             let at = self.rt.fault_place(id, &e);
             let moved = self.rt.current(id) != Some(id);
@@ -438,7 +458,7 @@ impl<'r> Host<'r> {
                 if self.rt.image_info(id)?.tools.is_empty() {
                     return None;
                 }
-                match Tools::bind(self.rt, id) {
+                match self.bound(id) {
                     Ok(t) => Some(t.document().clone()),
                     Err(e) => {
                         eprintln!("skipped the tools of strand {name}: {e}");
@@ -656,6 +676,7 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
         wait: options.wait.unwrap_or(WAIT),
         draft_ttl: options.draft_ttl,
         names: Default::default(),
+        bound: Default::default(),
         drafts: Default::default(),
         replacing: Default::default(),
         replaced: Default::default(),

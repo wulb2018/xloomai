@@ -25,6 +25,7 @@ pub mod wire;
 pub mod xtype;
 
 pub use ir::*;
+pub use xtype::TypeTable;
 pub use x_syntax::Diag;
 
 /// 本库读写的 XIR 版本。

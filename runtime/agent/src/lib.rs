@@ -16,7 +16,7 @@ pub struct Tools<'r> {
     rt: &'r Runtime,
     id: StrandId,
     document: Value,
-    types: Vec<x_xir::TypeDecl>,
+    types: x_xir::TypeTable,
     read_limit: usize,
     tools: BTreeMap<String, (usize, Signature)>,
 }
@@ -85,6 +85,8 @@ impl<'r> Tools<'r> {
         if !diags.is_empty() || !unit.library || unit.name != info.strand {
             return Err("invalid type table in the image".into());
         }
+        let types = x_xir::TypeTable::new(unit.types);
+        let mut layouts = types.layouts();
         let mut tools = BTreeMap::new();
         let descriptions = document["tools"]
             .as_array()
@@ -112,7 +114,7 @@ impl<'r> Tools<'r> {
                     "the signature, preview mark or description of tool {name} does not match"
                 ));
             }
-            let signature = Signature::parse(sig, &unit.types)?;
+            let signature = Signature::parse(sig, &mut layouts)?;
             let input = &tool["input_schema"];
             if input["type"] != "object"
                 || input["additionalProperties"] != false
@@ -136,7 +138,7 @@ impl<'r> Tools<'r> {
             id,
             document,
             tools,
-            types: unit.types,
+            types,
             read_limit: 64 * 1024 * 1024,
         })
     }
@@ -192,7 +194,7 @@ impl<'r> Tools<'r> {
             .ok_or_else(|| format!("undeclared tool {name}"))?;
         let input = schema::parse(json)?;
         schema::validate(&self.document["tools"][*index]["input_schema"], &input)?;
-        let mut codec = Codec::new(&self.types, self.read_limit);
+        let mut codec = Codec::new(self.types.layouts(), self.read_limit);
         let args = codec.encode(sig, &input)?;
         Ok((sig, codec, args))
     }
@@ -228,14 +230,14 @@ impl<'r> Tools<'r> {
 pub struct TestCodec;
 impl x_runtime::TestCodec for TestCodec {
     fn show(&self, types: &[x_xir::TypeDecl], ty: &str, data: &[u8]) -> Result<String, String> {
-        Ok(Codec::new(types, 64 << 20)
+        Ok(Codec::new(x_xir::xtype::Layouts::new(types), 64 << 20)
             .read(&x_xir::xtype::parse(ty)?, data, 0)?
             .to_string())
     }
     fn validate(&self, rt: &Runtime, id: StrandId, name: &str, data: &[u8]) -> Result<(), String> {
         let tools = Tools::bind(rt, id)?;
         let (index, sig) = tools.tools.get(name).ok_or("missing tool")?;
-        let mut codec = Codec::new(&tools.types, tools.read_limit);
+        let mut codec = Codec::new(tools.types.layouts(), tools.read_limit);
         let mut obj = serde_json::Map::new();
         for field in &sig.fields {
             let v = codec.read(

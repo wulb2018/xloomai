@@ -24,11 +24,11 @@ impl Field {
         name: String,
         value: &str,
         row: &abi::Row,
-        types: &[x_xir::TypeDecl],
+        mut layouts: x_xir::xtype::Layouts<'_>,
         state_size: usize,
     ) -> Result<Self, String> {
         let (ty, shape) = value.split_once('\0').ok_or("the `keep` has no shape")?;
-        let layout = x_xir::xtype::Layouts::new(types)
+        let layout = layouts
             .of_text(ty)
             .map_err(|_| format!("invalid type of keep {name}"))?;
         let end = row
@@ -47,7 +47,7 @@ impl Field {
             name,
             ty: ty.into(),
             shape: shape.into(),
-            coder: Coder::new(types, ty).map(Arc::new),
+            coder: Coder::new(layouts, ty).map(Arc::new),
             range: row.a..end,
             align: layout.align as usize,
             flag: row.b,
