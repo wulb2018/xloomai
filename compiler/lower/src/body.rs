@@ -202,6 +202,8 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub gives: bool,
     /// 正在求 `return` 的值，这些名字可以直接交出去（moves.rs）。
     pub moving: HashSet<String>,
+    /// 整个换值时，右侧可以直接接收的局部名字及其主人。
+    pub passing: Option<(String, Own)>,
     /// 正在降级的函数体里，只用一次的 `const`（names.rs）。
     pub once: Option<HashSet<String>>,
 }
@@ -229,6 +231,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             in_strand,
             gives: false,
             moving: HashSet::new(),
+            passing: None,
             once: None,
         }
     }
@@ -1336,8 +1339,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             _ => None,
         };
         let dest = self.outer_local(place).map(|b| self.level_own(b.level));
-        let v = if dest.is_some() {
-            self.towards(dest, value, &pt)
+        let v = if let Some(own) = dest {
+            let passing = self.transfer(place, value, own).map(|n| (n, own));
+            let saved = std::mem::replace(&mut self.passing, passing);
+            let v = self.towards(dest, value, &pt);
+            self.passing = saved;
+            v
         } else {
             self.expr_to(inner.unwrap_or(value), &pt)
         };

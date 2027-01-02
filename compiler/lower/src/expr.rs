@@ -138,6 +138,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if self.cx.tys.has_heap(ty) && self.ty_of(e) == *ty && self.want_of(e).is_none_or(|w| w == *ty) {
             let was = self.mark(e.pos);
             let v = match &e.kind {
+                ExprKind::Name(n) if self.passing.as_ref().is_some_and(|(name, o)| name == n && *o == own) => {
+                    Some(self.name(e, n, ty).v)
+                }
                 ExprKind::Paren(x) => Some(self.value_in(own, x, ty)),
                 ExprKind::List(xs) => Some(self.list_lit(xs, ty, dest).v),
                 ExprKind::Record { fields, rest, .. } => Some(self.record_lit(fields, rest.as_deref(), ty, dest).v),
