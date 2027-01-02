@@ -77,3 +77,91 @@ pub fn publish(staged: &Path, to: &Path) -> io::Result<()> {
         let _ = fs::remove_file(staged);
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn directory(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("x-seal-{case}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn staged(to: &Path) -> PathBuf {
+        let (mut file, path) = stage(to).unwrap();
+        file.write_all(b"new").unwrap();
+        path
+    }
+
+    #[test]
+    fn unique_executable_files_beside_long_destination() {
+        let dir = directory("stage");
+        let to = dir.join("x".repeat(250));
+        let a = staged(&to);
+        let b = staged(&to);
+        assert_ne!(a, b);
+        for p in [&a, &b] {
+            assert_eq!(p.parent(), Some(dir.as_path()));
+            assert_ne!(fs::metadata(p).unwrap().permissions().mode() & 0o100, 0);
+        }
+        fs::remove_file(b).unwrap();
+        publish(&a, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        fs::remove_file(to).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn replace_file_and_clean_up_on_failure() {
+        let dir = directory("replace");
+        let to = dir.join("pick");
+        fs::write(&to, b"old").unwrap();
+        publish(&staged(&to), &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        fs::remove_file(&to).unwrap();
+        fs::create_dir(&to).unwrap();
+        let path = staged(&to);
+        assert!(publish(&path, &to).is_err());
+        assert!(!path.try_exists().unwrap());
+        assert!(to.is_dir());
+        fs::remove_dir(to).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn replace_link_not_target() {
+        let dir = directory("link");
+        let to = dir.join("pick");
+        let old = dir.join("old");
+        fs::write(&old, b"old").unwrap();
+        symlink(&old, &to).unwrap();
+        publish(&staged(&to), &to).unwrap();
+        assert!(fs::symlink_metadata(&to).unwrap().is_file());
+        assert_eq!(fs::read(&to).unwrap(), b"new");
+        assert_eq!(fs::read(&old).unwrap(), b"old");
+        fs::remove_file(to).unwrap();
+        fs::remove_file(old).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn own_header_matches_executable() {
+        let mut own = [0; 4];
+        let mut current = [0; 4];
+        own_image().unwrap().read_exact(&mut own).unwrap();
+        File::open(std::env::current_exe().unwrap())
+            .unwrap()
+            .read_exact(&mut current)
+            .unwrap();
+        assert_eq!(own, current);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn initial_path_opens() {
+        File::open(started_as().unwrap()).unwrap();
+    }
+}
