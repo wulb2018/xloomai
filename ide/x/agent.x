@@ -5281,7 +5281,7 @@ strand Studio @1 {
             }
             set serial = last.ticket.serial
         } else {
-            const label = text.slice(s: input, start: 5, end: input.len()).trim()
+            const label = text.strip_prefix(s: input, prefix: "/恢复备份 ").unwrap_or("").trim()
             set serial = text.parse_int(label).unwrap_or(0)
             if serial <= 0 or label != "\{serial}" {
                 return err("请用 /恢复备份 加换版记录编号。")
@@ -5335,7 +5335,8 @@ strand Studio @1 {
                 return err("没有更早的交付版本。")
             }
         } else {
-            const label = text.slice(s: input, start: 5, end: input.len()).trim()
+            const prefix = if input.starts_with("/并行打开 ") { "/并行打开 " } else { "/切换版本 " }
+            const label = text.strip_prefix(s: input, prefix: prefix).unwrap_or("").trim()
             set n = text.parse_int(label).unwrap_or(0)
             if n < 1 or label != "\{n}" {
                 return err("请用 /切换版本 加正整数版本号。")
@@ -6119,7 +6120,7 @@ strand Studio @1 {
         if not unit_label(active) {
             return err("请先打开应用。")
         }
-        const label = text.slice(s: input, start: 5, end: input.len()).trim()
+        const label = text.strip_prefix(s: input, prefix: "/恢复版本 ").unwrap_or("").trim()
         const n = text.parse_int(label).unwrap_or(0)
         if n <= 0 or label != "\{n}" {
             return err("请用 /恢复版本 加正整数版本号。")
@@ -6732,7 +6733,7 @@ strand Studio @1 {
                 )
             }
             if input.starts_with("/凭据 ") {
-                const name = text.slice(s: input, start: 4, end: input.len()).trim()
+                const name = text.strip_prefix(s: input, prefix: "/凭据 ").unwrap_or("").trim()
                 const server = servers()?.endpoints.get(name) else {
                     return err("未找到该连接器。")
                 }
@@ -6813,7 +6814,7 @@ strand Studio @1 {
             }
             if input.starts_with("/换版记录 ") {
                 return switch_report(
-                    project_name: text.slice(s: input, start: 6, end: input.len()).trim(),
+                    project_name: text.strip_prefix(s: input, prefix: "/换版记录 ").unwrap_or("").trim(),
                     review: false,
                 )
             }
@@ -6839,7 +6840,7 @@ strand Studio @1 {
                 if input.starts_with("/打开 ") {
                     set name = "open_app"
                 }
-                const label = text.slice(s: input, start: 4, end: input.len()).trim()
+                const label = text.strip_prefix(s: input, prefix: "/打开 ").unwrap_or("").trim()
                 const args = as_json("{\"name\":\{json.encode(label)},\"create\":false}")
                 const data = fire project_action(Action { id: "", name: name, args: args })?
                     compensate none
@@ -6857,7 +6858,7 @@ strand Studio @1 {
                 )
             }
             if input.starts_with("/技能 ") {
-                const name = text.slice(s: input, start: 4, end: input.len()).trim()
+                const name = text.strip_prefix(s: input, prefix: "/技能 ").unwrap_or("").trim()
                 return ok(say(skill(name: name, file: "SKILL.md")?))
             }
             if input.starts_with("/计划 ") or input.starts_with("/plan ") {
@@ -7270,14 +7271,15 @@ strand Studio @1 {
         const generate = preview or not input.starts_with("/")
         var goal = input
         if preview {
-            set goal = text.slice(s: input, start: 4, end: input.len()).trim()
+            set goal = text.strip_prefix(s: input, prefix: "/预览 ").unwrap_or("").trim()
         }
         if input == "/示例" {
             set next = example()
         } else if input.starts_with("/写入 ") or input.starts_with("/写入\n") or input.starts_with(
             "/写入\r\n",
         ) {
-            set next.source = "\{text.slice(s: input, start: 4, end: input.len()).trim()}\n"
+            const written_source = text.strip_prefix(s: input, prefix: "/写入").unwrap_or("").trim()
+            set next.source = "\{written_source}\n"
         } else if build_only {
             if current.source.is_empty() {
                 return ok(say("项目是空的。输入 /示例 或者说说你想做什么。"))
