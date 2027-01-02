@@ -287,10 +287,9 @@ fn t1_f6_meaning_preserved_and_idempotent_on_all_tester_a_cases() {
                 formatted_copies.push(copy);
             }
             Err(err) => {
-                let msg = format!("{err:?}");
                 assert!(
-                    !msg.contains("Bug") && !msg.contains("缺陷"),
-                    "合法用例 {} 触发了格式化器缺陷: {msg}",
+                    !matches!(err, x_fmt::Error::Internal(_)),
+                    "合法用例 {} 触发了格式化器缺陷: {err:?}",
                     src.display()
                 );
             }

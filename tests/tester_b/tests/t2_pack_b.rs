@@ -287,7 +287,7 @@ fn t2_p6_build_lock_rebuild_host_and_git_path_rules() {
     let lower = x(&["lower", app.to_str().unwrap()]);
     assert_eq!(code(&lower), 0, "{}", both(&lower));
     assert!(
-        !both(&check).contains("下载") && !both(&lower).contains("Updating"),
+        !both(&check).to_ascii_lowercase().contains("download") && !both(&lower).contains("Updating"),
         "check/lower 应只读缓存"
     );
 

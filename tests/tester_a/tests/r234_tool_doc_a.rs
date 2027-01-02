@@ -361,7 +361,7 @@ fn r234_td2_td3_td4_td5_tc3_states_mutations_missing_and_native_calls() {
         assert!(info.tool_document.is_none(), "TD3 {label} tool_document 应为空");
         let err = info.tool_document_error().expect("应有错误原因");
         assert!(
-            err.contains("不是同一次编译的，请重新运行 x build"),
+            err.contains("are not from the same build; run `x build` again"),
             "TD2/TD3 {label} 错误文案不对: {err}"
         );
         assert!(Tools::bind(&rt, id).is_err(), "TD3 {label} Tools::bind 应拒绝");
@@ -844,7 +844,7 @@ strand Ext @1 {
         );
         let err4 = r4["error"].as_str().unwrap_or("");
         assert!(
-            err4.contains("不是同一次编译的"),
+            err4.contains("are not from the same build"),
             "TD8 --control call 应在 error 里写出原因: {r4}"
         );
 
@@ -869,7 +869,7 @@ strand Ext @1 {
         ]);
         assert_eq!(out_multi.status.code(), Some(0));
         let err = String::from_utf8_lossy(&out_multi.stderr);
-        let count = err.matches("没有记下工具说明的摘要").count();
+        let count = err.matches("has no digest of its tool description").count();
         assert_eq!(count, 1, "TD8 同一个 Unrecorded 镜像一次运行只应提示一次: stderr={err}");
 
         // --control 暂不提示
@@ -890,7 +890,7 @@ strand Ext @1 {
         let ctrl_out = child.wait_with_output().unwrap();
         let ctrl_err = String::from_utf8_lossy(&ctrl_out.stderr);
         assert!(
-            !ctrl_err.contains("没有记下工具说明的摘要"),
+            !ctrl_err.contains("has no digest of its tool description"),
             "TD8 --control 暂不提示 Unrecorded: stderr={ctrl_err}"
         );
     }
@@ -964,7 +964,7 @@ strand OneTool @1 {
         assert!(res.is_err(), "TD9 {label} 应拒绝织入，实际成功");
         let msg = res.unwrap_err();
         assert!(
-            msg.contains("工具说明的摘要"),
+            msg.contains("digest") && msg.contains("tool description"),
             "TD9 {label} 错误应说明是工具说明的摘要有问题: {msg}"
         );
     };
@@ -1097,7 +1097,7 @@ strand Greeter @1 {
     );
     assert!(run_stdout.contains("你好,X"), "TC5 x run 输出不对: {run_stdout}");
     assert!(
-        !run_stderr.contains("不是同一次编译") && !run_stderr.contains("没有记下"),
+        !run_stderr.contains("not from the same build") && !run_stderr.contains("has no digest"),
         "TC5 x run 不应报配对警告: stderr={run_stderr}"
     );
 
@@ -1113,7 +1113,7 @@ strand Greeter @1 {
         "TC5 x test 应成功:\nstdout={test_stdout}\nstderr={test_stderr}"
     );
     assert!(
-        !test_stderr.contains("不是同一次编译") && !test_stderr.contains("没有记下"),
+        !test_stderr.contains("not from the same build") && !test_stderr.contains("has no digest"),
         "TC5 x test 不应报配对警告: stderr={test_stderr}"
     );
 

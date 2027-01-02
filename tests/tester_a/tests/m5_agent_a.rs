@@ -84,9 +84,9 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{label} --tools-json 应成功: stderr={stderr}");
         if label == "v6" {
-            // 234 规则：未写入 TOOL_DOC 摘要的旧镜像会在 stderr 提示“没有记下工具说明的摘要”。
+            // 234 规则：未写入 TOOL_DOC 摘要的旧镜像会在 stderr 提示无工具说明摘要。
             // x build 接入 build_with_tools 后，v6 新镜像不再有该提示。
-            v6_has_tool_doc_digest = !stderr.contains("没有记下工具说明的摘要");
+            v6_has_tool_doc_digest = !stderr.contains("has no digest of its tool description");
         }
         let doc: Value = serde_json::from_str(&stdout)
             .unwrap_or_else(|e| panic!("{label} --tools-json 不是合法 JSON: {e}\n{stdout}"));
@@ -192,7 +192,7 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
                 "MA1 missing: 缺工具说明时 --tools-json 应返回非 0\nstderr={stderr}"
             );
             assert!(
-                stderr.contains("缺少") && stderr.contains("counting.Counter.tools.json"),
+                stderr.contains("is missing") && stderr.contains("counting.Counter.tools.json"),
                 "MA1 missing: stderr 应指明缺少 counting.Counter.tools.json:\n{stderr}"
             );
         } else if v6_has_tool_doc_digest {
@@ -202,7 +202,7 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
                 "MA1 {case_name}: 带摘要的 v6 镜像损坏说明应返回非 0\nstderr={stderr}"
             );
             assert!(
-                stderr.contains("不是同一次编译的")
+                stderr.contains("are not from the same build")
                     && stderr.contains("counting.Counter.tools.json"),
                 "MA1 {case_name}: stderr 应报告不是同一次编译的并带路径:\n{stderr}"
             );
@@ -229,7 +229,7 @@ fn m5_ma1_ma2_tools_json_validation_v5_v6_and_reweave() {
         if case_name == "missing" {
             let bad_err = String::from_utf8_lossy(&bad_call.stderr);
             assert!(
-                bad_err.contains("缺少") && bad_err.contains("counting.Counter.tools.json"),
+                bad_err.contains("is missing") && bad_err.contains("counting.Counter.tools.json"),
                 "MA1 missing: --call-json stderr 应指明缺少工具说明:\n{bad_err}"
             );
         }
