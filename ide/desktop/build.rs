@@ -8,10 +8,17 @@ const MANIFEST: u16 = 24;
 
 // Keep the built-in X package in the executable. Its files are never
 // discovered relative to a user project or to a writable installation at runtime.
-fn embed_sources() {
-    println!("cargo:rerun-if-changed=../x");
+fn embed_sources(dir: &str, index: &str) {
+    println!("cargo:rerun-if-changed={dir}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join(index);
+    if index == "embedded-en.rs" && !std::path::Path::new(dir).is_dir() {
+        assert!(env::var("PROFILE").as_deref() != Ok("release"),
+            "Run python tools/ide_text.py make before building the desktop release");
+        fs::write(out, "&[]").expect("空索引");
+        return;
+    }
     let mut files = vec![];
-    for entry in fs::read_dir("../x").expect("内置源码目录") {
+    for entry in fs::read_dir(dir).expect("内置源码目录") {
         let entry = entry.expect("内置源码文件");
         let name = entry.file_name().into_string().expect("源码文件名");
         if name == ".x" || name != "x.lock" && (!name.ends_with(".x") || name.ends_with("_test.x"))
@@ -34,17 +41,17 @@ fn embed_sources() {
     let mut table = String::from("&[\n");
     for name in files {
         table.push_str(&format!(
-            r#"("{name}", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/{name}"))),"#
+            r#"("{name}", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/{dir}/{name}"))),"#
         ));
         table.push('\n');
     }
     table.push(']');
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    fs::write(out.join("embedded.rs"), table).expect("内置源码索引");
+    fs::write(out, table).expect("内置源码索引");
 }
 
 fn main() {
-    embed_sources();
+    embed_sources("../x", "embedded.rs");
+    embed_sources("../../target/ide-en/x", "embedded-en.rs");
     println!("cargo:rerun-if-changed=../assets/xide.manifest");
     println!("cargo:rerun-if-changed=../x/X-IDE.ico");
     println!("cargo:rerun-if-changed=build.rs");

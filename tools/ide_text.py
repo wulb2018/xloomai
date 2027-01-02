@@ -224,6 +224,41 @@ def generate(tr):
         yield path.name, src
 
 
+PACKAGES = ('x', 'controller', 'recovery')
+
+
+def generate_x(tr):
+    for package in PACKAGES:
+        folder = ROOT/'ide'/package
+        for name in ('x.lock', 'x.pack'):
+            yield package, name, (folder/name).read_text(encoding='utf-8')
+        for path in sorted(folder.glob('*.x')):
+            if not path.is_file() or path.name.endswith('_test.x'):
+                continue
+            tr.source = str(path)
+            src = tr.code(path.read_text(encoding='utf-8'), 'x')
+            if path.name == 'brief.x':
+                src = src.replace('<html lang="zh">', f'<html lang="{tr.lang}">')
+            yield package, path.name, src
+
+
+def write_packages(lang, files):
+    root = ROOT/'target'/f'ide-{lang}'
+    for package in PACKAGES:
+        folder = root/package
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.resolve() != ROOT.resolve()/'target'/f'ide-{lang}'/package:
+            raise ValueError(f'拒绝写入重定向目录 {folder}')
+        for old in folder.glob('*.x'):
+            if old.is_file():
+                old.unlink()
+    for package, name, content in files:
+        out = root/package/name
+        if out.is_symlink():
+            raise ValueError(f'拒绝写入链接 {out}')
+        out.write_bytes(content.encode('utf-8'))
+
+
 def command_issues(table):
     names = {}
     errors = []
@@ -250,7 +285,11 @@ def run(command, lang, dest):
         for rust in folder.rglob('*.rs'):
             tr.source = str(rust)
             tr.code(rust.read_text(encoding='utf-8'), 'rust')
-    for key in sorted(tr.keys - table.keys()):
+    # 分批翻译期间未覆盖的 X 文字仍不能打包发布。
+    pages = tr.keys.copy()
+    packages = list(generate_x(tr))
+    required = tr.keys if command == 'make' else pages
+    for key in sorted(required - table.keys()):
         tr.issues.append('缺译 ' + key)
     for key in sorted(table.keys() - tr.keys):
         tr.issues.append('多余 ' + key)
@@ -279,6 +318,7 @@ def run(command, lang, dest):
     if tr.issues:
         return 1
     if command == 'make':
+        write_packages(lang, packages)
         dest.mkdir(exist_ok=True, parents=True)
         for name, content in files.items():
             (dest/name).write_bytes(content.encode('utf-8'))
@@ -363,7 +403,7 @@ if __name__ == '__main__':
     if args.command == 'test':
         unittest.main(argv=[sys.argv[0]])
     if args.command == 'make' and args.dest is None:
-        parser.error('make 需要指定生成目录')
+        args.dest = UI/args.lang
     if not re.fullmatch('[a-z]+(?:-[A-Za-z]+)*', args.lang):
         parser.error('语言代号无效')
     sys.exit(run(args.command, args.lang, args.dest))

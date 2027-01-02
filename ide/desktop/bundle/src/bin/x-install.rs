@@ -308,7 +308,11 @@ impl Controller {
         rt.allow_launcher(NAME, "launcher", app, WAIT)
             .map_err(anyhow::Error::msg)?;
         let id = rt
-            .weave(&dir.join("controller.Updates.xs"))
+            .weave(&if x_ide_text::english() && dir.join("en/controller.Updates.xs").is_file() {
+                dir.join("en/controller.Updates.xs")
+            } else {
+                dir.join("controller.Updates.xs")
+            })
             .map_err(anyhow::Error::msg)?;
         ensure!(
             rt.run_until(WAIT, |r| !r.has_pending()) && rt.strand_name(id).as_deref() == Some(NAME),

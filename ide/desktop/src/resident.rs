@@ -262,7 +262,7 @@ pub fn worker() -> Result<()> {
     result
 }
 fn activate(rt: &mut Runtime, name: &str) -> Result<StrandId> {
-    let strand = rt.weave(&env::current_exe()?.with_file_name(format!("{name}.xs")))?;
+    let strand = rt.weave(&crate::language::image(&env::current_exe()?.with_file_name(""), &format!("{name}.xs")))?;
     if !rt.run_until(WAIT, |r| !r.has_pending()) || rt.strand_name(strand).as_deref() != Some(name)
     {
         return Err(x_ide_text::t!("常驻任务组件未激活").into());

@@ -76,7 +76,12 @@ impl Installation {
             (&paths.timer, "xide.TimerView.xs"),
             (&paths.configuration, "controller.Configuration.xs"),
         ] {
-            if Path::new(actual) != bin.join(member) {
+            let expected = if member.ends_with(".xs") {
+                crate::language::image(bin, member)
+            } else {
+                bin.join(member)
+            };
+            if Path::new(actual) != expected {
                 return Err(x_ide_text::t!("安装目录与组件 {1} 不符，请检查桌面包。", member));
             }
         }
@@ -104,7 +109,7 @@ impl Installation {
         }
         if crate::package::checking_boot() {
             let expected: Value = serde_json::from_reader(
-                fs::File::open(bin.join("xide.Settings.tools.json")).map_err(why)?,
+                fs::File::open(crate::language::image(bin, "xide.Settings.tools.json")).map_err(why)?,
             )
             .map_err(why)?;
             if expected["strand"] != "xide.Settings"
@@ -140,7 +145,7 @@ impl Installation {
     // Discard the isolated host before removing its empty workspace.
     fn check_builder(&self, bin: &Path) -> Result<()> {
         let expected: Value = serde_json::from_reader(
-            fs::File::open(bin.join("xide.StudioBuild.tools.json")).map_err(why)?,
+            fs::File::open(crate::language::image(bin, "xide.StudioBuild.tools.json")).map_err(why)?,
         )
         .map_err(why)?;
         if expected["strand"] != "xide.StudioBuild"
@@ -465,8 +470,10 @@ impl PendingBuild {
         }
         if let Some(mut args) = self.request.take() {
             const SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+            const EN: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/embedded-en.rs"));
+            let sources = if crate::language::english() && !EN.is_empty() { EN } else { SOURCES };
             args["sources"] = Value::Object(
-                SOURCES
+                sources
                     .iter()
                     .map(|&(name, source)| (name.to_owned(), Value::String(source.to_owned())))
                     .collect(),
@@ -624,7 +631,7 @@ impl Session {
             .unwrap_or_else(|| exe.parent().unwrap())
             .to_owned();
         let group = env::var("X_STUDIO_KEY_GROUP").unwrap_or_else(|_| "x-studio".into());
-        let mut settings = Host::start(&bin, &["xide.Settings.xs".into()])?;
+        let mut settings = Host::start(&bin, &[path_text(&crate::language::image(&bin, "xide.Settings.xs"))?.into()])?;
         let installation = Installation::resolve(&mut settings, &bin)?;
         let catalog: Vec<Vendor> =
             serde_json::from_value(settings.settings("providers", json!({}))?).map_err(why)?;
@@ -1758,7 +1765,7 @@ impl Session {
         let id = token.as_i64().filter(|i| *i > 0).ok_or(x_ide_text::t!("录音编号无效"))?;
         let (_guard, bound) = self.active_model(true)?;
         let service = self.stored_voice(bound)?;
-        let mut host = Host::start(&self.bin, &["controller.Dictate.xs".into()])?;
+        let mut host = Host::start(&self.bin, &[path_text(&crate::language::image(&self.bin, "controller.Dictate.xs"))?.into()])?;
         let plan: voice::Plan = serde_json::from_value(host.query(
             "controller.Dictate",
             "prepare",

@@ -252,7 +252,7 @@ impl Session {
     pub(super) fn history_available(&self) -> bool {
         self._bundle.is_none()
             && !self.bin.join("release.json").exists()
-            && self.bin.join(IMAGE).is_file()
+            && crate::language::image(&self.bin, IMAGE).is_file()
     }
 
     pub(super) fn permission_request(&mut self, request: &Value) {
@@ -515,7 +515,7 @@ impl Session {
             &[
                 "--state".into(),
                 dir.to_str().ok_or(x_ide_text::t!("授权目录路径无法表示"))?.into(),
-                IMAGE.into(),
+                super::path_text(&crate::language::image(&self.bin, IMAGE))?.into(),
             ],
         )
         .map_err(|_| x_ide_text::t!("授权记录被占用或无法读取，请稍后重试。").into())
@@ -586,7 +586,7 @@ impl Session {
     }
 
     pub(super) fn listing_review(&mut self, message: &Value) -> Result<bool> {
-        if !self.history_available() || !self.bin.join("xide.Listing.xs").is_file() {
+        if !self.history_available() || !crate::language::image(&self.bin, "xide.Listing.xs").is_file() {
             return Ok(false);
         }
         self.history.clear_offer();
@@ -1029,7 +1029,7 @@ impl Session {
             Local::Names(book) => {
                 let rt = Runtime::new()?;
                 book.with_directory(serial, &req, &rt, WAIT, || {
-                    let strand = rt.weave(&self.bin.join("xide.Listing.xs"))?;
+                    let strand = rt.weave(&crate::language::image(&self.bin, "xide.Listing.xs"))?;
                     if !rt.run_until(WAIT, |r| !r.has_pending())
                         || rt.strand_name(strand).as_deref() != Some(LIST)
                     {

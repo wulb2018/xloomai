@@ -13,7 +13,8 @@ pub fn check_binding(bin: &Path, args: &[String], guarded: bool) -> Result<(), S
             && control == "--control"
             && allow == "--allow-program"
             && binding.strip_prefix(KEY).map(Path::new) == Some(worker.as_path())
-            && Path::new(image) == bin.join("xide.Pdf.xs")
+            && (Path::new(image) == bin.join("xide.Pdf.xs")
+                || Path::new(image) == bin.join("en/xide.Pdf.xs"))
         {
             return worker
                 .is_file()

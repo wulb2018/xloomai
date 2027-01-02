@@ -18,12 +18,12 @@ fn appearance(pages: Map[String, String], name: String) -> Result[Appearance, St
     const title = field(v: v, key: "title").trim()
     const width = number(v: v, key: "width")
     const height = number(v: v, key: "height")
-    if title.is_empty() or title.chars().len() > 20 or title.starts_with(
+    if title.is_empty() or title.chars().len() > 40 or title.starts_with(
         ".",
     ) or title.ends_with(".") or title.chars().any(
         |c| c < ' ' or "\\/:*?\"<>|".contains("\{c}"),
     ) {
-        return err("ui/app.json 的 title 要能用作文件名，长度为 1 到 20 个字。")
+        return err("ui/app.json 的 title 要能用作文件名，长度为 1 到 40 个字。")
     }
     if width < 240 or width > 1600 or height < 200 or height > 1100 {
         return err("ui/app.json 的 width 应为 240 到 1600，height 应为 200 到 1100。")

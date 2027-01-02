@@ -100,7 +100,19 @@ fn session() -> &'static Session {
 }
 
 pub fn english() -> bool {
-    session().english
+    static EN: OnceLock<bool> = OnceLock::new();
+    *EN.get_or_init(|| session().english && std::env::current_exe().is_ok_and(|exe| {
+        const FILE: &str = "en/xide.Settings.xs";
+        if crate::package::embedded(&exe) {
+            crate::package::member(&exe, FILE, 64 << 20).is_ok()
+        } else {
+            exe.with_file_name(FILE).is_file()
+        }
+    }))
+}
+
+pub fn image(bin: &Path, name: &str) -> std::path::PathBuf {
+    if english() { bin.join("en").join(name) } else { bin.join(name) }
 }
 
 pub fn message(change: Option<&Value>) -> Value {

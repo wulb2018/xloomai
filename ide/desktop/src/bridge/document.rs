@@ -171,7 +171,7 @@ fn editor(bin: &Path, home: &Path) -> Result<(Runtime, StrandId)> {
     )
     .map_err(why)?;
     rt.allow_files(EDITOR, "files", root, WAIT).map_err(why)?;
-    let id = rt.weave(&bin.join("controller.Editor.xs")).map_err(why)?;
+    let id = rt.weave(&crate::language::image(bin, "controller.Editor.xs")).map_err(why)?;
     if !rt.run_until(WAIT, |r| !r.has_pending())
         || rt.strand_name(id).as_deref() != Some(EDITOR)
         || !Tools::bind(&rt, id).map_err(why)?.document()["tools"]

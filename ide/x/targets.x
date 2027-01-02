@@ -197,9 +197,18 @@ pub record Installation {
     configuration: String
 }
 
+const image_edition = "zh-CN"
+
+fn image_path(bin: String, file: String) -> String {
+    if image_edition.starts_with("zh") {
+        return "\{bin}/\{file}"
+    }
+    return "\{bin}/\{image_edition}/\{file}"
+}
+
 fn installation(bin: String) -> Result[Installation, String] {
     const platform = installed_platform(bin)?
-    const packaged = desktop_files(platform)?
+    const packaged = desktop_files(target: platform, english: false)?
     for file in [
         "xide.Studio.xs",
         "xide.StudioBuild.xs",
@@ -216,10 +225,10 @@ fn installation(bin: String) -> Result[Installation, String] {
         host: installed_host(bin)?,
         compiler: installed_tool(bin: bin, stem: "x")?,
         guide: "\{bin}/guide",
-        studio: "\{bin}/xide.Studio.xs",
-        builder: "\{bin}/xide.StudioBuild.xs",
-        timer: "\{bin}/xide.TimerView.xs",
-        configuration: "\{bin}/controller.Configuration.xs",
+        studio: image_path(bin: bin, file: "xide.Studio.xs"),
+        builder: image_path(bin: bin, file: "xide.StudioBuild.xs"),
+        timer: image_path(bin: bin, file: "xide.TimerView.xs"),
+        configuration: image_path(bin: bin, file: "controller.Configuration.xs"),
     })
 }
 
@@ -274,7 +283,7 @@ fn windows_export(platform: release.Platform) -> Bool {
 }
 
 // 首项必须是可启动的模板。生成目标文件名不代表已有对应平台的启动器。
-fn desktop_files(target: release.Platform) -> Result[List[String], String] {
+fn desktop_files(target: release.Platform, english: Bool) -> Result[List[String], String] {
     var files: List[String] = []
     for stem in ["xstudio", "xhost", "x", "xtest", "x-dictate", "x-document", "x-capture"] {
         const file = artifact_name(target: target, stem: stem) else {
@@ -296,6 +305,10 @@ fn desktop_files(target: release.Platform) -> Result[List[String], String] {
     ] {
         files.push("\{line}.xs")
         files.push("\{line}.tools.json")
+        if english {
+            files.push("en/\{line}.xs")
+            files.push("en/\{line}.tools.json")
+        }
     }
     files.push("guide/SKILL.md")
     return ok(files)

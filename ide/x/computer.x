@@ -181,7 +181,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
         const exe = installed_tool(bin: bin, stem: "x-document")?
         args.push("--allow-program")
         args.push("xide.Pdf.decoder=\{exe}")
-        args.push("\{bin}/xide.Pdf.xs")
+        args.push(image_path(bin: bin, file: "xide.Pdf.xs"))
     } else if call.name == "run_program" {
         const exe = local_path(field(v: call.args, key: "program"))
         if not allowed_program(exe) {
@@ -194,7 +194,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
             args.push("--allow-read")
             args.push("xide.Program.directory=\{options.folder}")
         }
-        args.push("\{bin}/xide.Program.xs")
+        args.push(image_path(bin: bin, file: "xide.Program.xs"))
     } else {
         if not file_ok(path) {
             return err("请使用完整路径，不能读取私有目录和凭据。")
@@ -212,7 +212,7 @@ fn isolated(call: Action, bin: String) -> Result[json.Value, String] {
             args.push("--allow-read")
         }
         args.push("xide.Documents.directory=\{folder}")
-        args.push("\{bin}/xide.Documents.xs")
+        args.push(image_path(bin: bin, file: "xide.Documents.xs"))
     }
     return ok(
         json.to_value(ProcessSpec { command: installed_host(bin)?, args: args, copy_data: "" }),
