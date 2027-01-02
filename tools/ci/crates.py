@@ -49,7 +49,7 @@ def main():
         # 测试员的 crate 只有测试，没有可以单独编译的东西。
         if not place.startswith("tests/"):
             packs[p["name"]] = place
-    must = {n for n, place in packs.items() if place.startswith("compiler/")} | {"x_abi", "x_native"}
+    must = {n for n, place in packs.items() if place.startswith("compiler/")} | {"x_abi", "x_native", "x_seal"}
 
     bad, built, rows = [], set(), ["| crate | folder | builds | first error |", "|---|---|---|---|"]
     for name, place in sorted(packs.items(), key=lambda p: (p[0] not in must, p[1])):

@@ -44,10 +44,12 @@
 //! - 多出来的字段不理会。以后加字段不用改版本号，改了意思才改。
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::{fs::OpenOptions, path::PathBuf};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[cfg(windows)]
@@ -268,6 +270,7 @@ pub fn own() -> Result<Option<Program>, Fault> {
     }
 }
 
+#[cfg(windows)]
 fn temporary(to: &Path, options: &OpenOptions) -> io::Result<(File, PathBuf)> {
     for n in 0..128 {
         let path = to.with_file_name(format!(".x-seal-{}-{n}", std::process::id()));
