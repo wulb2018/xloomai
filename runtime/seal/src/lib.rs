@@ -133,6 +133,13 @@ struct Part {
 
 impl List {
     fn check(&self) -> Result<(), String> {
+        // {data} 只在用户数据目录下加一级包名。
+        if self.name.is_empty()
+            || matches!(self.name.as_str(), "." | "..")
+            || self.name.contains(['/', '\\', ':', '\0'])
+        {
+            return Err("invalid program name".into());
+        }
         if self.start.image >= self.images.len() {
             return Err("the starting image is missing".into());
         }

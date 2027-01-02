@@ -1821,6 +1821,7 @@ dependencies = [
  "x_agent",
  "x_keys",
  "x_runtime",
+ "x_seal",
 ]
 
 [[package]]

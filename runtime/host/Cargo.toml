@@ -5,6 +5,7 @@ edition.workspace = true
 description = "织入 X 线镜像并打印生命周期事件"
 
 [dependencies]
+x_seal = { path = "../seal" }
 x_runtime = { path = "../core" }
 x_agent = { path = "../agent" }
 x_keys = { path = "../keys" }

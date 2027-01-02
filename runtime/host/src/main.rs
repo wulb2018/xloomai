@@ -1,5 +1,6 @@
 //! 按命令行顺序操作可信镜像，退出前统一拆出。`--control` 时一直运行，从标准输入收命令。
 mod control;
+mod inside;
 mod keys;
 mod start;
 use std::collections::{BTreeSet, VecDeque};
@@ -8,7 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use x_agent::{Notice, Resident, Response, Tools};
 use x_runtime::{
@@ -134,10 +135,13 @@ fn path_grant(raw: &OsStr) -> Option<(&str, &OsStr)> {
     Some((target, path))
 }
 
-fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action>), String> {
+fn parse(
+    mut args: impl Iterator<Item = OsString>,
+    inside: usize,
+) -> Result<(Config, Vec<Action>), String> {
     let mut actions = vec![];
     let mut config = Config::default();
-    let mut live = vec![];
+    let mut live = vec![true; inside];
     while let Some(arg) = args.next() {
         let mut next = || {
             args.next()
@@ -427,7 +431,27 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Config, Vec<Action
     Ok((config, actions))
 }
 
+static NAME: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn name() -> &'static str {
+    NAME.get().map_or("xhost", String::as_str)
+}
+
+/// 普通宿主保留原来的文字，程序文件里的宿主消息才补上程序名。
+pub(crate) fn say(text: impl std::fmt::Display) {
+    if let Some(name) = NAME.get() {
+        eprintln!("{name}: {text}");
+    } else {
+        eprintln!("{text}");
+    }
+}
+
 fn main() -> ExitCode {
+    match x_seal::own() {
+        Ok(None) => {}
+        Ok(Some(program)) => return inside::launch(Ok(program)),
+        Err(fault) => return inside::launch(Err(fault)),
+    }
     let mut args = env::args_os().skip(1).peekable();
     if matches!(args.peek().and_then(|a| a.to_str()), Some("-h" | "--help")) {
         println!("{USAGE}");
@@ -446,7 +470,7 @@ fn main() -> ExitCode {
         return match keys::run(args.into_iter()) {
             Some(Ok(())) => ExitCode::SUCCESS,
             Some(Err(e)) => {
-                eprintln!("xhost: {e}");
+                eprintln!("{}: {e}", name());
                 ExitCode::FAILURE
             }
             None => {
@@ -455,17 +479,21 @@ fn main() -> ExitCode {
             }
         };
     }
-    let (config, actions) = match parse(args) {
+    let (config, actions) = match parse(args, 0) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    match run(actions, config) {
+    launch(actions, config, vec![])
+}
+
+fn launch(actions: Vec<Action>, config: Config, inside: Vec<start::Woven>) -> ExitCode {
+    match run(actions, config, inside) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("xhost: {e}");
+            eprintln!("{}: {e}", name());
             ExitCode::FAILURE
         }
     }
@@ -473,6 +501,9 @@ fn main() -> ExitCode {
 
 /// 缺的依赖里能由命令行放行的，写出要加的选项，接在原因后面。
 fn hints(rt: &Runtime, id: StrandId, console: bool) -> String {
+    if NAME.get().is_some() {
+        return String::new();
+    }
     let Some(strand) = rt.strand_name(id) else {
         return String::new();
     };
@@ -660,7 +691,11 @@ fn control_options(
     Ok(options)
 }
 
-fn run(actions: Vec<Action>, config: Config) -> Result<ExitCode, String> {
+fn run(
+    actions: Vec<Action>,
+    config: Config,
+    inside: Vec<start::Woven>,
+) -> Result<ExitCode, String> {
     let read_env = |key: &str| -> Result<Vec<u8>, String> {
         let file = env::var_os(key).ok_or_else(|| format!("set {key} to the path of a file"))?;
         std::fs::read(file).map_err(|e| format!("cannot read {key}: {e}"))
@@ -741,11 +776,11 @@ fn run(actions: Vec<Action>, config: Config) -> Result<ExitCode, String> {
     rt.provide_basics();
     if let Some((slot, tool, args)) = config.start {
         let images = actions.into_iter().filter_map(|a| match a {
-            Action::Weave(image) => Some(image),
+            Action::Weave(image) => Some(start::Woven::File(image)),
             _ => None,
         });
         let options = start::Options {
-            images: images.collect(),
+            images: inside.into_iter().chain(images).collect(),
             slot,
             tool,
             args,
