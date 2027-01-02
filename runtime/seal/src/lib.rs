@@ -44,10 +44,12 @@
 //! - 多出来的字段不理会。以后加字段不用改版本号，改了意思才改。
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::{fs::OpenOptions, path::PathBuf};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[cfg(windows)]
@@ -71,7 +73,37 @@ pub const OPTIONS: &[&str] = &[
     "--listen",
     "--state",
     "--wait-ms",
+    "--stack",
+    "--memory",
 ];
+
+/// 把 --stack、--memory 的值换成字节。只接受十进制数字加一个小写单位。
+pub fn size(option: &str, value: &str) -> Result<usize, String> {
+    let parse = || {
+        let (unit, digits) = value.as_bytes().split_last()?;
+        let factor = match unit {
+            b'k' => 1 << 10,
+            b'm' => 1 << 20,
+            b'g' => 1 << 30,
+            _ => return None,
+        };
+        if !digits.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let n = std::str::from_utf8(digits).ok()?.parse::<usize>().ok()?;
+        n.checked_mul(factor)
+    };
+    let bytes = parse().filter(|&n| n >= 1 << 20);
+    match option {
+        "--stack" => bytes
+            .filter(|&n| n <= 1 << 30)
+            .ok_or_else(|| "--stack needs a size from 1m to 1g, such as 64m".into()),
+        "--memory" => {
+            bytes.ok_or_else(|| "--memory needs a size of at least 1m, such as 512m".into())
+        }
+        _ => Err(format!("unknown option `{option}`")),
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Image {
@@ -149,6 +181,9 @@ impl List {
         for pair in self.options.chunks_exact(2) {
             if !OPTIONS.contains(&pair[0].as_str()) {
                 return Err(format!("unknown option `{}`", pair[0]));
+            }
+            if matches!(pair[0].as_str(), "--stack" | "--memory") {
+                size(&pair[0], &pair[1])?;
             }
         }
         Ok(())
@@ -268,6 +303,7 @@ pub fn own() -> Result<Option<Program>, Fault> {
     }
 }
 
+#[cfg(windows)]
 fn temporary(to: &Path, options: &OpenOptions) -> io::Result<(File, PathBuf)> {
     for n in 0..128 {
         let path = to.with_file_name(format!(".x-seal-{}-{n}", std::process::id()));
@@ -401,6 +437,31 @@ pub fn write(host: &Path, program: &Program, to: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_need_a_whole_number_and_lowercase_unit() {
+        for bad in [
+            "",
+            "k",
+            "0g",
+            "1",
+            "1M",
+            "-1m",
+            "+1m",
+            " 1m",
+            "1m ",
+            "1.0m",
+            "1023k",
+            "18446744073709551615g",
+        ] {
+            assert!(size("--stack", bad).is_err());
+            assert!(size("--memory", bad).is_err());
+        }
+        assert_eq!(size("--stack", "1024k").unwrap(), 1 << 20);
+        assert_eq!(size("--stack", "1g").unwrap(), 1 << 30);
+        assert!(size("--stack", "1025m").is_err());
+        assert_eq!(size("--memory", "2g").unwrap(), 2 << 30);
+    }
 
     #[test]
     fn round_trip_and_end_record() {

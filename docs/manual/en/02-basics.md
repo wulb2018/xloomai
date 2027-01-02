@@ -207,6 +207,8 @@ The second loop prints 9, 7, 5, 3, 1. Reverse the range first, then take every s
 
 ## Functions
 
+Recursion depth depends on how much stack space each call uses. Each thread gets 16 MiB by default. If you see `stack overflow`, add `--stack 64m` before `--` in `x run` to raise the stack size to 64 MiB per thread.
+
 ```x
 /// The price after a discount.
 /// price: the original price

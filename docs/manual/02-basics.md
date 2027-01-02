@@ -207,6 +207,8 @@ for i in (0..10).reversed() step 2 {
 
 ## 函数
 
+能递归多深取决于每次调用占用的栈空间，每个线程默认有 16 MiB。遇到 `stack overflow` 时，可以在 `x run` 的 `--` 前加 `--stack 64m`，把每个线程的栈调到 64 MiB。
+
 ```x
 /// 打折以后的价格。
 /// price: 原价

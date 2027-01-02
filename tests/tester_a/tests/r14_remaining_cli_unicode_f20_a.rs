@@ -283,102 +283,113 @@ fn r14_lc_cp_cr_ct_cs_cli_terminal_env_and_clock() {
     let cli_pkg = dir.join("cli_pkg");
     fs::create_dir_all(&cli_pkg).unwrap();
     fs::write(cli_pkg.join("x.pack"), "pack cliapp @1.0.0\nstart Main.run\n").unwrap();
+    let env_os_fn = if cfg!(windows) {
+        r#"fn env_name(s: String) -> os.OsString {
+    return os.wide(s)
+}"#
+    } else {
+        r#"fn env_name(s: String) -> os.OsString {
+    return os.OsString.linux(s.bytes())
+}"#
+    };
     fs::write(
         cli_pkg.join("main.x"),
-        r#"use std.cli
+        format!(r#"use std.cli
 use std.os
 use std.system
 use std.text
 
+{env_os_fn}
+
 /// CLI 综合测试线。
-strand Main @1 {
+strand Main @1 {{
     need term: cli.Terminal@1
     need env: os.Environment@1 optional
     need clk: system.Clock@1
 
     /// 按首参分派各种行为。
-    tool run(args: List[String]) -> Result[I64, String] {
+    tool run(args: List[String]) -> Result[I64, String] {{
         const mode = args.get(0).unwrap_or("echo")
-        if mode == "echo" {
-            for a in args {
-                term.print("[\{a}]\n")
-            }
+        if mode == "echo" {{
+            for a in args {{
+                term.print("[\{{a}}]\n")
+            }}
             return ok(0)
-        }
-        if mode == "code256" {
+        }}
+        if mode == "code256" {{
             return ok(256)
-        }
-        if mode == "codeneg" {
+        }}
+        if mode == "codeneg" {{
             return ok(-1)
-        }
-        if mode == "code7" {
+        }}
+        if mode == "code7" {{
             return ok(7)
-        }
-        if mode == "err" {
+        }}
+        if mode == "err" {{
             return err("boom-cli-err")
-        }
-        if mode == "mixed_read" {
+        }}
+        if mode == "mixed_read" {{
             const l1 = term.read_line().unwrap_or("<eof>")
             const raw = term.read(4)
             const empty_r = term.read(0)
             const l2 = term.read_line().unwrap_or("<eof>")
             const l3 = term.read_line().unwrap_or("<eof>")
-            term.print("\{l1}|\{text.decode_lossy(raw)}|\{empty_r.len()}|\{l2}|\{l3}\n")
+            term.print("\{{l1}}|\{{text.decode_lossy(raw)}}|\{{empty_r.len()}}|\{{l2}}|\{{l3}}\n")
             return ok(0)
-        }
-        if mode == "neg_read" {
+        }}
+        if mode == "neg_read" {{
             const bad = term.read(-1)
             return ok(bad.len())
-        }
-        if mode == "clock" {
+        }}
+        if mode == "clock" {{
             const t1 = clk.tick()
             const t2 = clk.tick()
-            term.print("ok:\{t2 >= t1}\n")
+            term.print("ok:\{{t2 >= t1}}\n")
             return ok(0)
-        }
+        }}
         return ok(0)
-    }
-}
+    }}
+}}
 
 /// LC5: 有 start 的包里单独可调的普通工具线。
-strand Helper @1 {
+strand Helper @1 {{
     /// 返回三倍值。
-    tool helper(n: I64) -> I64 {
+    tool helper(n: I64) -> I64 {{
         return n * 3
-    }
-}
+    }}
+}}
 
 /// 单独测 --allow-env 的线（LC9 / CS12）。
-strand EnvCheck @1 {
+strand EnvCheck @1 {{
     need env: os.Environment@1
 
     /// 分别读取允许的、缺失的、未允许的变量。
-    tool check_env() -> String {
+    tool check_env() -> String {{
         var s1 = "err"
-        match env.snapshot([os.wide("X_ALLOWED_SET"), os.wide("X_ALLOWED_MISSING")]) {
-            ok(snap) => {
-                const v0 = match snap.variables[0].value {
+        match env.snapshot([env_name("X_ALLOWED_SET"), env_name("X_ALLOWED_MISSING")]) {{
+            ok(snap) => {{
+                const v0 = match snap.variables[0].value {{
                     some(val) => val.strict().unwrap_or("bad")
                     none => "none"
-                }
-                const v1 = match snap.variables[1].value {
+                }}
+                const v1 = match snap.variables[1].value {{
                     some(val) => val.strict().unwrap_or("bad")
                     none => "none"
-                }
-                set s1 = "\{v0}:\{v1}"
-            }
-            err(_) => {
+                }}
+                set s1 = "\{{v0}}:\{{v1}}"
+            }}
+            err(_) => {{
                 set s1 = "err"
-            }
-        }
-        const s2 = match env.snapshot([os.wide("X_DENIED_VAR")]) {
+            }}
+        }}
+        const s2 = match env.snapshot([env_name("X_DENIED_VAR")]) {{
             ok(_) => "ok"
-            err(e) => if e.kind == system.ErrorKind.permission_denied { "denied" } else { "other" }
-        }
-        return "\{s1}:\{s2}"
-    }
-}
-"#,
+            err(e) => if e.kind == system.ErrorKind.permission_denied {{ "denied" }} else {{ "other" }}
+        }}
+        return "\{{s1}}:\{{s2}}"
+    }}
+}}
+"#),
     )
     .unwrap();
 
@@ -590,6 +601,8 @@ strand Healthy @1 {
     for tool_name in ["dive_alloc", "dive_plain"] {
         let r = Command::new(bin_path("xhost"))
             .args([
+                "--stack",
+                "2m",
                 st_out.join("stackdemo.Deep.xs").to_str().unwrap(),
                 "--call-json",
                 &format!("1.{tool_name}={{\"n\":200000}}"),
@@ -614,7 +627,7 @@ strand Healthy @1 {
     let id_ok = rt.weave(&st_out.join("stackdemo.Healthy.xs")).unwrap();
     let t_deep = Tools::bind(&rt, id_deep).unwrap();
     let t_ok = Tools::bind(&rt, id_ok).unwrap();
-    let err_res = t_deep.call("dive_alloc", r#"{"n":200000}"#, Some(Duration::from_secs(5)));
+    let err_res = t_deep.call("dive_alloc", r#"{"n":400000}"#, Some(Duration::from_secs(10)));
     assert!(err_res.is_err(), "CS3 dive_alloc 应断线返回 Err");
     let ok_res = t_ok.call("ok_val", "{}", Some(Duration::from_secs(5))).unwrap();
     assert!(matches!(ok_res, Response::Value(v) if v == Value::from(123)));

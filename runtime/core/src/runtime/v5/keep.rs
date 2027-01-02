@@ -178,7 +178,7 @@ fn export(vm: &Vm) -> Result<Arc<Snapshot>, String> {
         if flag[0] == 0 {
             continue;
         }
-        let heap = Heap::new(vm.heap.live.clone());
+        let heap = Heap::new(vm.heap.live.copies());
         let addr = heap.alloc(field.range.len(), field.align)?;
         invoke(vm, field.out, 0, addr, heap.clone())
             .map_err(|e| format!("cannot export keep {}: {e}", field.name))?;
