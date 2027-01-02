@@ -38,7 +38,7 @@ Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
 
 After installing, run `x doctor`. It checks that the three programs are built for the same system.
 
-If you would rather describe software in a sentence and have an AI build it, use **X IDE** ([`x-ide-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-ide-0.1.0-beta.1-windows-x64.zip), Windows only). It already includes X. Its interface is in Chinese for now.
+If you would rather describe software in a sentence and have an AI build it, use **X IDE** ([`x-ide-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-ide-0.1.0-beta.1-windows-x64.zip), Windows only). It already includes X. The linked beta has a Chinese interface. In a current source build, open Settings, choose English and restart. Try `/example` to create a sample app, `/run` to open it and `/undo` to revert a change.
 
 The folder contains three programs that must stay together:
 

@@ -38,7 +38,7 @@ Get-FileHash .\x-0.1.0-beta.1-windows-x64.zip
 
 装好以后运行 `x doctor`，它检查三个程序是不是同一个系统的。
 
-不想写代码，只想说一句话让 AI 做软件，用 **X IDE**（[`x-ide-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-ide-0.1.0-beta.1-windows-x64.zip)，只有 Windows 版）。它里面已经带了 X，不用另装。
+不想写代码，只想说一句话让 AI 做软件，用 **X IDE**（[`x-ide-0.1.0-beta.1-windows-x64.zip`](https://github.com/wulb2018/xloomai/releases/download/v0.1.0-beta.1/x-ide-0.1.0-beta.1-windows-x64.zip)，只有 Windows 版）。它里面已经带了 X，不用另装。上面链接的测试版是中文界面。从当前源码打包的桌面版可以在设置里切换中英文，重启生效。中文界面用 `/示例` 创建示例，用 `/运行` 打开，用 `/撤回` 撤销修改。
 
 文件夹里有三个程序，要放在一起：
 
