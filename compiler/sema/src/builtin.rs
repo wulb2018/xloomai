@@ -122,6 +122,7 @@ pub fn method(recv: &Ty, name: &str, collections: Option<ModId>) -> Option<Sig> 
                 "keys" => sig(name, vec![], Ty::list(k.clone())),
                 "values" => sig(name, vec![], Ty::list(v.clone())),
                 "map_values" => by(name, v, None, |u| Ty::Map(Box::new(k.clone()), Box::new(u))),
+                "update" => mutating(sig(name, vec![("key", k.clone()), ("start", v.clone()), ("f", func(v, v.clone()))], Ty::Unit)),
                 "insert" => mutating(sig(name, vec![("key", k.clone()), ("value", v.clone())], Ty::Unit)),
                 "remove" => mutating(sig(name, vec![("key", k.clone())], Ty::opt(v.clone()))),
                 "clear" => mutating(sig(name, vec![], Ty::Unit)),
@@ -195,7 +196,7 @@ pub fn names(recv: &Ty) -> &'static [&'static str] {
             "insert", "remove", "clear", "filter_map", "partition", "sorted_with", "slice", "chunks", "windows", "unique", "binary_search",
             "enumerate", "extend", "swap",
         ],
-        Ty::Map(..) => &["len", "is_empty", "get", "contains", "keys", "values", "insert", "remove", "clear", "entries", "map_values"],
+        Ty::Map(..) => &["len", "is_empty", "get", "contains", "keys", "values", "insert", "remove", "clear", "entries", "map_values", "update"],
         Ty::Str => &[
             "len", "is_empty", "chars", "bytes", "split", "contains", "starts_with", "ends_with", "trim", "trim_start", "trim_end", "upper", "lower",
         ],

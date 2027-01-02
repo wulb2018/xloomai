@@ -3706,6 +3706,14 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    fn map_value(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Paren(x) => self.map_value(x),
+            ExprKind::Index { base, .. } => matches!(self.zonk(&self.typed.ty(&**base)), Ty::Map(..)),
+            _ => false,
+        }
+    }
+
     fn index(&mut self, base: &'w Expr, args: &'w [Expr]) -> Ty {
         let bt = self.expr(base, None);
         match self.zonk(&bt) {
@@ -3731,9 +3739,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                 }
                 Ty::Int(IntK::U8)
             }
-            Ty::Map(..) => {
-                self.report(diag("X0330", base.pos, "a Map has no index").hint("get a value with `m.get(key)`, which returns an Option, and put one in with `m.insert(key: key, value: value)`"));
-                Ty::Unknown
+            Ty::Map(k, v) => {
+                if args.len() == 1 {
+                    self.check(&args[0], &k);
+                } else {
+                    self.report(diag("X0331", base.pos, "a Map takes exactly one key"));
+                }
+                *v
             }
             other => {
                 self.report(diag("X0330", base.pos, format!("{other} has no index")));
@@ -4290,7 +4302,9 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
         }
         let mut dg = diag("X0330", name.pos, format!("{t} has no method named `{n}`"));
-        if let Some(b) = habits::member(&t, n, true) {
+        if n == "unwrap_or" && self.map_value(base) {
+            dg = dg.hint(habits::MAP_VALUE);
+        } else if let Some(b) = habits::member(&t, n, true) {
             let fix = b.replace.map(|m| rename_fix(name, &m));
             dg = Diag { fix, ..dg.hint(b.hint) };
         } else if let Some(h) = suggest(n, &cands) {
@@ -4314,7 +4328,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             other => other,
         };
         // `remove` 的参数只用来查找，不存进去。
-        let mut stores = !matches!(&who, Callee::Builtin(n) if n == "remove");
+        let mut stores = !matches!(&who, Callee::Builtin(n) if n == "remove" || n == "update");
         if let (Callee::Item { file, .. }, Some((Ty::List(x), _))) = (&who, &recv) {
             // `extend` 存进去的是列表里的各项，不是列表自己。
             if self.cx.w.std_mods.get(crate::stdlib::METHODS) == Some(&self.cx.w.files[*file].module) {
@@ -4391,7 +4405,12 @@ impl<'c, 'w> Fx<'c, 'w> {
             return;
         }
         if ab == Ab::Order && !matches!(z, Ty::Param(_)) {
-            if let Some((why, custom)) = self.order_issue(&z) {
+            if let Some((mut why, custom)) = self.order_issue(&z) {
+                if !custom && matches!(z, Ty::Adt(..)) {
+                    if let Some(m) = ["sorted", "min", "max"].iter().find(|n| label.ends_with(&format!("`{n}`"))) {
+                        why.push_str(&format!("; say what to compare, such as `{m}_by(|x| x.field)`"));
+                    }
+                }
                 let code = if custom { "X0322" } else { "X0360" };
                 self.report(diag(code, pos, format!("{label} needs a type that can be ordered (Order), and {z} cannot")).hint(why));
                 return;
@@ -4800,6 +4819,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             self.push();
             let before = self.diags.len();
             let p = self.pattern(&arm.pat, &stz);
+            if self.diags.len() > before && self.map_value(scrutinee)
+                && matches!(&arm.pat, Pattern::Name { path, .. } if path.last().is_some_and(|n| matches!(n.name.as_str(), "some" | "none"))) {
+                self.diags[before].hint = Some(habits::MAP_VALUE.into());
+            }
             // 写错的模式当作什么都接得住，再往下说“走不到”没有意义。
             wrong |= self.diags.len() > before;
             if known && !wrong {
