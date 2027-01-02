@@ -1225,3 +1225,35 @@ done:
     call @x.rt.sb_push(v0, v1, v4, v5)
     return
 }
+
+// 递归值的待办表。表头是 {data, len, cap}，元素是 {类型, 来源, 目标, 余数}。
+func @x.rt.enqueue(ptr, ptr, i64, ptr, ptr, i64) -> () {
+b0(v0: ptr, v1: ptr, v2: i64, v3: ptr, v4: ptr, v5: i64):
+    v6 = load.ptr v1, 0
+    v7 = load.i64 v1, 8
+    v8 = load.i64 v1, 16
+    v9 = iconst.i64 32
+    v10 = imul.s v7, v9
+    v11 = icmp.slt v7, v8
+    brif v11, put(v6), grow
+grow:
+    v12 = iadd.s v8, v8
+    v13 = imul.s v12, v9
+    v14 = iconst.i64 8
+    v15 = host.alloc v0, v13, v14
+    memcpy v15, v6, v10
+    host.free v0, v6
+    store v15, v1, 0
+    store v12, v1, 16
+    jump put(v15)
+put(v16: ptr):
+    v17 = padd v16, v10
+    store v2, v17, 0
+    store v3, v17, 8
+    store v4, v17, 16
+    store v5, v17, 24
+    v18 = iconst.i64 1
+    v19 = iadd.s v7, v18
+    store v19, v1, 8
+    return
+}

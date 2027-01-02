@@ -149,6 +149,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     fn clone_body(&mut self, owner: Value, dst: Value, src: Value, ty: &Ty, shared: bool) {
+        if self.walk(ty, crate::tree::Walk::Copy(shared), owner, src, dst) { return }
         let st = self.cx.tys.strip(ty);
         let info = self.cx.tys.info(&st);
         match info.shape.clone() {
@@ -227,7 +228,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 for f in fs {
                     if self.cx.tys.has_heap(&f.ty) {
                         let h = self.helper_copy(&f.ty, shared);
-                        let d = self.part_put(dst, f.offset(), Own::V(owner), &f.ty);
+                        let d = if f.boxed { self.part_put(dst, f.offset(), Own::V(owner), &f.ty) } else { self.part_addr(dst, f.inline(), false) };
                         let s = self.part_addr(src, f.offset(), f.boxed);
                         self.b.call(&h, &[owner, d, s], &[]);
                     }
@@ -260,7 +261,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                     self.b.switch_to(b);
                     for f in fs {
                         let h = self.helper_copy(&f.ty, shared);
-                        let d = self.part_put(dst, f.offset(), Own::V(owner), &f.ty);
+                        let d = if f.boxed { self.part_put(dst, f.offset(), Own::V(owner), &f.ty) } else { self.part_addr(dst, f.inline(), false) };
                         let s = self.part_addr(src, f.offset(), f.boxed);
                         self.b.call(&h, &[owner, d, s], &[]);
                     }
@@ -316,6 +317,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 放掉 `at` 处的值在 `owner` 名下的每一块。线名下的值各有自己的一份（存进去时总是深复制），不会放两次。
     pub fn drop_body(&mut self, owner: Value, at: Value, ty: &Ty, local: bool) {
+        if self.walk(ty, crate::tree::Walk::Drop(local), owner, at, at) { return }
         let st = self.cx.tys.strip(ty);
         let info = self.cx.tys.info(&st);
         match info.shape.clone() {
@@ -372,7 +374,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if self.drop_needed(&f.ty, local) {
             let a = self.part_addr(at, f.offset(), f.boxed);
             let d = self.helper_release(&f.ty, local);
-            self.b.call(&d, &[owner, a], &[]);
+            if f.boxed {
+                let null = self.b.null();
+                let has = self.b.icmp(IntCC::Ne, a, null);
+                self.when(has, |me| {
+                    me.b.call(&d, &[owner, a], &[]);
+                    me.b.op0(Op::Host(Host::Free { owner, ptr: a }));
+                });
+            } else {
+                self.b.call(&d, &[owner, a], &[]);
+            }
         }
     }
 
