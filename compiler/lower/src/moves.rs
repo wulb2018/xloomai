@@ -203,7 +203,7 @@ impl Fl<'_, '_, '_, '_> {
             return HashSet::new();
         }
         let mut names = once_in(e);
-        names.retain(|n| self.lookup(n).is_some_and(|b| own_copy(&b)));
+        names.retain(|n| !self.borrowed(n) && self.lookup(n).is_some_and(|b| own_copy(&b)));
         if !names.is_empty() {
             // `return xs.pop()`：还要在原来的位置上改。
             let changed = self.changed_by([e]).names;

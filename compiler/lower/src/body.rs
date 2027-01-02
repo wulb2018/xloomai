@@ -83,6 +83,8 @@ pub struct Bind {
     /// `const` 的内容不和别的名字共用；以后只用一次（moves.rs）。
     pub unique: bool,
     pub once: bool,
+    /// 模式绑定或迭代元素仍借着哪个位置。
+    pub loan: Option<String>,
 }
 
 /// `return` 怎么交出值。
@@ -339,7 +341,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
         let level = self.rounds.len();
-        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false });
+        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false, loan: None });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -398,11 +400,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 读一个局部名字。
     pub fn read_local(&mut self, b: &Bind) -> V {
         match &b.local {
-            Local::Val(v) => V::tmp(*v),
+            Local::Val(v) => V { v: *v, place: b.loan.is_some(), fresh: false },
             l => {
                 let a = self.local_addr(l).expect("it has an address");
                 let v = self.load_val(a, &b.ty);
-                V { v, place: b.mutable, fresh: false }
+                V { v, place: b.mutable || b.loan.is_some(), fresh: false }
             }
         }
     }
@@ -623,7 +625,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.switch_to(head);
                 self.next_round(fresh);
                 self.push();
-                self.cond_to(cond, bodyb, exit);
+                self.cond_to(cond, bodyb, exit, |me| me.changed_by_block(body));
                 self.push_loop(exit, head, label);
                 self.block(body);
                 self.loops.pop();
@@ -804,7 +806,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 进入成功分支时才能读到条件绑定。调用者负责它的作用域。
-    fn cond_to(&mut self, c: &Cond, yes: Bid, no: Bid) {
+    fn cond_to(&mut self, c: &Cond, yes: Bid, no: Bid, during: impl FnOnce(&Self) -> x_sema::waits::Changes) {
         match c {
             Cond::Expr(e) => {
                 let test = self.cond(e);
@@ -814,10 +816,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Cond::Bind { name, value } => {
                 let ty = self.ty_of(value);
                 let v = self.expr(value);
+                let (v, loan) = self.binding_source(v, value, &ty, during(self));
                 let (ok, payload, _) = self.unwrap_parts(v, &ty);
                 self.b.brif(ok, yes, &[], no, &[]);
                 self.b.switch_to(yes);
                 self.bind_const(&name.name, &self.inner_of(&ty), V { v: payload, place: v.place, fresh: v.fresh });
+                self.mark_loan(loan);
             }
         }
     }
@@ -828,7 +832,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.push();
             let then = self.b.blk("then");
             let next = self.b.blk("elif");
-            self.cond_to(c, then, next);
+            self.cond_to(c, then, next, |me| me.changed_by_block(body));
             self.block(body);
             self.pop();
             self.b.jump(end, &[]);
@@ -1040,15 +1044,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         };
         let lv = self.expr(iter);
         // 循环体会改这个列表时（或者等待时别的调用可能改），遍历开始时的那一份。
-        let copy = self.risky(lv, iter, &lt, |me| me.changed_by_block(body));
-        // 直接遍历位置里的列表时，它可能在线的内存里。
-        let fresh = (!lv.place || copy) && self.can_fresh(body);
+        let mut changes = self.changed_by_block(body);
+        if f.first.is_none() && f.second.is_none() {
+            changes.in_place.clone_from(&changes.names);
+        }
+        let (lv, loan) = self.binding_source(lv, iter, &lt, changes);
+        let fresh = loan.is_none() && self.can_fresh(body);
         let lv = if fresh {
             self.own_names();
             let owner = self.owner();
             V { v: self.keep_val(owner, lv.v, &lt), place: false, fresh: lv.fresh }
-        } else if copy {
-            V::fresh(self.settle(lv, &lt))
         } else {
             lv
         };
@@ -1102,6 +1107,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let ev = self.load_val(addr, &et);
             self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
         }
+        self.mark_loan(loan);
         self.push_loop(exit, step, &f.label);
         self.block(body);
         self.loops.pop();
@@ -1865,7 +1871,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let yes = self.b.blk("then");
             let no = self.b.blk("elif");
             self.push();
-            self.cond_to(c, yes, no);
+            self.cond_to(c, yes, no, |me| me.changed_by([x]));
             fresh &= self.branch_result(x, r, end, slot);
             self.pop();
             self.b.switch_to(no);
@@ -1883,8 +1889,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     pub fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], result: Option<&Ty>) -> V {
         let st = self.ty_of(scrutinee);
         let sv = self.expr(scrutinee);
-        let sv = V { v: self.settle(sv, &st), place: false, fresh: sv.fresh };
-        let mut sv = sv.v;
+        // 条件失败仍要看后面的分支，先保护所有条件共用的那一份。
+        let source = self.steady(sv, scrutinee, &st, |me| me.changed_by(arms.iter().filter_map(|a| a.guard.as_ref())));
+        let mut sv = source.v;
         let mut saddr = match self.repr(&st) {
             Repr::Mem => Some(self.to_mem(sv, &st)),
             _ => None,
@@ -1920,7 +1927,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 sv = self.load_val(a, &st);
                 saddr = saddr.map(|_| a);
             }
-            self.pattern(&arm.pat, sv, saddr, &st, next);
+            let changes = match &arm.body {
+                ArmBody::Expr(x) => self.changed_by([x]),
+                ArmBody::Block(b) => self.changed_by_block(b),
+            };
+            let (v, loan) = self.binding_source(V { v: sv, ..source }, scrutinee, &st, changes);
+            let addr = match v.v { Val::M(a) => Some(a), _ => saddr };
+            self.pattern(&arm.pat, v.v, addr, &st, next);
+            self.mark_loan(loan);
             if let Some(g) = &arm.guard {
                 let c = self.cond(g);
                 let ok = self.b.blk("guard");

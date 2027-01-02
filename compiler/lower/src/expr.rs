@@ -273,7 +273,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     pub fn is_place(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Name(n) => match self.lookup(n) {
-                Some(b) => b.mutable && !self.moving.contains(n),
+                Some(b) => (b.mutable || b.loan.is_some()) && !self.moving.contains(n),
                 None => matches!(self.cx.typed.refs.get(&key(e)), Some(Ref::Member(m)) if self.cx.st.as_ref().is_some_and(|s| s.fields.contains_key(m))),
             },
             ExprKind::Field { base, name } => {

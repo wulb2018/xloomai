@@ -99,6 +99,7 @@ struct Scan<'a> {
     places: Vec<Ty>,
     /// 改到的字段和局部的 `var`，撤销的代码里的也在内。
     names: BTreeSet<String>,
+    in_place: BTreeSet<String>,
 }
 
 impl<'a> Scan<'a> {
@@ -126,6 +127,7 @@ impl<'a> Scan<'a> {
             touched: Touched::default(),
             places: Vec::new(),
             names: BTreeSet::new(),
+            in_place: BTreeSet::new(),
         }
     }
 
@@ -208,7 +210,11 @@ impl<'a> Scan<'a> {
             }
             StmtKind::Var { value, .. } | StmtKind::Provide { value, .. } => self.expr(value),
             StmtKind::Set { place, value } | StmtKind::RevAssign { place, value } => {
-                self.expr(place);
+                let mut lhs = place;
+                while let ExprKind::Paren(x) = &lhs.kind {
+                    lhs = x;
+                }
+                self.scan_expr(place, matches!(lhs.kind, ExprKind::Name(_)));
                 self.expr(value);
             }
             StmtKind::If { arms, else_ } => {
@@ -281,8 +287,15 @@ impl<'a> Scan<'a> {
     }
 
     fn expr(&mut self, e: &Expr) {
+        self.scan_expr(e, false);
+    }
+
+    fn scan_expr(&mut self, e: &Expr, replace: bool) {
         if self.typed.field_writes.contains(&key(e)) || self.typed.local_writes.contains(&key(e)) {
             self.names.extend(field_of(e).map(str::to_string));
+            if !replace || self.typed.field_writes.contains(&key(e)) {
+                self.in_place.extend(field_of(e).map(str::to_string));
+            }
         }
         if self.typed.field_writes.contains(&key(e)) {
             self.facts.writes |= self.lambda == 0;
@@ -489,13 +502,15 @@ pub fn block_waits(typed: &Typed, file: FileId, strand: Option<usize>, b: &Block
 pub struct Changes {
     /// 线的字段、局部的 `var` 的名字（X 不许重名，不用区分）。
     pub names: BTreeSet<String>,
+    /// 在原位置改内容的根。不含整个换值的局部变量。
+    pub in_place: BTreeSet<String>,
     /// 会等待：这期间别的调用可能改线的任何字段。
     pub waits: bool,
 }
 
 impl Changes {
     fn of(typed: &Typed, s: Scan) -> Changes {
-        let mut c = Changes { waits: s.facts.direct, names: s.names };
+        let mut c = Changes { waits: s.facts.direct, names: s.names, in_place: s.in_place };
         for (k, _) in &s.touched.calls {
             c.add_call(typed, *k);
         }
@@ -505,11 +520,13 @@ impl Changes {
     /// 再加上调用 `k`。
     pub fn add_call(&mut self, typed: &Typed, k: FnKey) {
         self.names.extend(typed.changes.get(&k).into_iter().flatten().cloned());
+        self.in_place.extend(typed.changes.get(&k).into_iter().flatten().cloned());
         self.waits |= typed.may_wait.contains(&k);
     }
 
     pub fn extend(&mut self, o: &Changes) {
         self.names.extend(o.names.iter().cloned());
+        self.in_place.extend(o.in_place.iter().cloned());
         self.waits |= o.waits;
     }
 
