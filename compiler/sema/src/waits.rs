@@ -19,6 +19,8 @@ use crate::undo::{is_record, path_of, Touched, Write};
 
 /// lambda 里的一处等待：直接的等待点，或者调用了某个函数（算完以后才知道它会不会等待）。
 enum Site {
+    /// 通过列表或映射里的位置调用可变方法，等待分析完成后再检查。
+    Moving(FnKey, Pos, String),
     Wait(&'static str, &'static str),
     Call(FnKey, &'static str),
     /// `many` 依赖的循环变量用在了以后才执行的代码里（types.md 9.6）。
@@ -65,6 +67,7 @@ struct Scan<'a> {
     file: FileId,
     /// 正在看的线（文件里的第几项）。线的成员互相调用时用它定位成员。
     strand: Option<usize>,
+    receiver: Option<String>,
     /// 在几层 lambda 里面（`migrate` 的体也算一层）。
     lambda: usize,
     /// 报等待点时的称呼：`lambda` 或 `migrate`。
@@ -104,6 +107,7 @@ impl<'a> Scan<'a> {
             typed,
             file,
             strand,
+            receiver: None,
             lambda: 0,
             ctx: "a lambda",
             quiet: 0,
@@ -346,7 +350,20 @@ impl<'a> Scan<'a> {
                 match self.typed.calls.get(&key(e)) {
                     Some(Callee::Iface { .. }) => self.wait(e.pos, "calling a member of a dependency"),
                     Some(Callee::Tool { .. }) => self.wait(e.pos, "calling a tool"),
-                    Some(Callee::Item { file, item, .. }) => self.call(e.pos, FnKey::Item { file: *file, item: *item }),
+                    Some(Callee::Item { file, item, .. }) => {
+                        let k = FnKey::Item { file: *file, item: *item };
+                        self.call(e.pos, k);
+                        let target = if let ExprKind::Index { base, .. } = &callee.kind { base.as_ref() } else { callee };
+                        if let ExprKind::Field { base, name } = &target.kind {
+                            let shared = self.typed.field_writes.contains(&key(&**base))
+                                || (self.typed.local_writes.contains(&key(&**base)) && field_of(base) == self.receiver.as_deref());
+                            if shared {
+                                if let Some(path) = path_of(base).filter(|p| p.iter().any(|s| s == "[]")) {
+                                    self.sites.push((base.pos, Site::Moving(k, name.pos, path.join(".").replace(".[]", "[…]"))));
+                                }
+                            }
+                        }
+                    }
                     Some(Callee::Member(m)) => {
                         if let Some(strand) = self.strand {
                             self.call(e.pos, FnKey::Member { file: self.file, strand, member: *m });
@@ -547,6 +564,9 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
             match &it.kind {
                 ItemKind::Fn(fd) => {
                     own = Some(FnKey::Item { file: f, item: i });
+                    if let Some(FnOwner::Receiver { mutable: true, name, .. }) = &fd.owner {
+                        sc.receiver = Some(name.name.clone());
+                    }
                     sc.block(&fd.body);
                     if fd.native && testing == Some(w.files[f].module) && fd.owner.is_none() {
                         match fd.sig.name.name.as_str() {
@@ -654,6 +674,21 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
     let mut diags = Vec::new();
     for (f, pos, site) in sites {
         let msg = match site {
+            Site::Moving(k, end, fallback) => {
+                if may.contains(&k) {
+                    let receiver = if pos.line == end.line {
+                        w.files[f].src.lines().nth((pos.line - 1) as usize).unwrap_or_default().chars()
+                            .skip((pos.col - 1) as usize).take((end.col - pos.col) as usize).collect::<String>()
+                            .trim_end().trim_end_matches('.').trim_end().to_string()
+                    } else {
+                        fallback
+                    };
+                    diags.push((f, Diag::new("X0717", pos.line, pos.col,
+                        format!("`{}` waits, and `{receiver}` may move while it waits", fn_name(w, k)))
+                        .hint("wait first and change the item afterwards, or work on a copy in a `var`")));
+                }
+                continue;
+            }
             Site::Wait(what, ctx) => (format!("{ctx} cannot wait ({what})"), ctx),
             Site::Call(k, ctx) if may.contains(&k) => (format!("{ctx} calls `{}`, a function that waits", fn_name(w, k)), ctx),
             Site::Call(..) => continue,
