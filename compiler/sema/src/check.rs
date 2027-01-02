@@ -1353,7 +1353,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 会占内存的值：存进线里要写 `copy`。
-    fn heap(&mut self, t: &Ty, seen: &mut HashSet<TypeId>) -> bool {
+    fn heap(&mut self, t: &Ty, seen: &mut HashSet<Ty>) -> bool {
         let t = self.zonk(t);
         match &t {
             Ty::Str | Ty::Bytes | Ty::List(_) | Ty::Map(..) | Ty::Param(_) => true,
@@ -1376,7 +1376,10 @@ impl<'c, 'w> Fx<'c, 'w> {
                 false
             }
             Ty::Adt(id, args) => {
-                if !seen.insert(id.clone()) {
+                if self.oversized_type(&t) || self.boxed(&t) {
+                    return true;
+                }
+                if !seen.insert(t.clone()) {
                     return false;
                 }
                 let parts: Vec<Ty> = match self.adt_kind(id) {
@@ -5185,6 +5188,11 @@ impl<'c, 'w> Query<'c, 'w> {
         self.fx.f = f;
         self.fx.m = self.fx.cx.w.files[f].module;
         &mut self.fx
+    }
+
+    /// 字段和分支是否需要装盒，与大小检查共用判断。
+    pub fn boxed(&mut self, t: &Ty) -> bool {
+        self.fx.boxed(t)
     }
 
     pub fn world(&self) -> &'w World {

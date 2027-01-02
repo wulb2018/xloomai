@@ -26,6 +26,7 @@ pub struct Field {
     pub name: String,
     pub ty: Ty,
     pub off: u64,
+    pub boxed: bool,
 }
 
 /// 值的结构（降级按它生成代码）。
@@ -237,22 +238,23 @@ impl<'c, 'w> Types<'c, 'w> {
         Info { lay, repr, shape }
     }
 
-    fn fields_of(&mut self, fs: &[(String, Ty)], base: u64) -> (Vec<Field>, Layout) {
-        let lays: Vec<Layout> = fs.iter().map(|(_, t)| self.info(t).lay).collect();
+    fn fields_of(&mut self, fs: &[(String, Ty)], base: u64, parts: bool) -> (Vec<Field>, Layout) {
+        let boxed: Vec<_> = fs.iter().map(|(_, t)| parts && self.q.boxed(t)).collect();
+        let lays: Vec<_> = fs.iter().zip(&boxed).map(|((_, t), &b)| if b { Layout::new(8, 8) } else { self.info(t).lay }).collect();
         let (offs, lay) = xtype::record(&lays);
-        let fields = fs.iter().zip(offs).map(|((n, t), o)| Field { name: n.clone(), ty: t.clone(), off: base + o }).collect();
+        let fields = fs.iter().zip(offs).zip(boxed).map(|(((n, t), o), boxed)| Field { boxed, name: n.clone(), ty: t.clone(), off: base + o }).collect();
         (fields, lay)
     }
 
     fn tagged(&mut self, vs: &[(String, Vec<(String, Ty)>)]) -> Info {
         let mut lays = Vec::new();
         for (_, fs) in vs {
-            lays.push(self.fields_of(fs, 0).1);
+            lays.push(self.fields_of(fs, 0, true).1);
         }
         let (p, lay) = xtype::tagged(&lays);
         let mut variants = Vec::new();
         for (n, fs) in vs {
-            variants.push((n.clone(), self.fields_of(fs, p).0));
+            variants.push((n.clone(), self.fields_of(fs, p, true).0));
         }
         Info { lay, repr: Repr::Mem, shape: Shape::Tagged { payload: p, variants } }
     }
@@ -287,13 +289,13 @@ impl<'c, 'w> Types<'c, 'w> {
             }
             Ty::Preview(x) => (*self.info(x)).clone(),
             Ty::Anon(fs) => {
-                let (fields, lay) = self.fields_of(fs, 0);
+                let (fields, lay) = self.fields_of(fs, 0, false);
                 Self::mem(lay, Shape::Record(fields))
             }
             Ty::Adt(id, args) => match self.q.kind(id) {
                 Some(DefKind::Record) => {
                     let fs = self.q.record_fields(id, args);
-                    let (fields, lay) = self.fields_of(&fs, 0);
+                    let (fields, lay) = self.fields_of(&fs, 0, true);
                     Self::mem(lay, Shape::Record(fields))
                 }
                 Some(DefKind::Choice) => {
@@ -319,8 +321,8 @@ impl<'c, 'w> Types<'c, 'w> {
         let i = self.info(t);
         match &i.shape {
             Shape::Str | Shape::List(_) | Shape::Map(..) => true,
-            Shape::Record(fs) => fs.iter().any(|f| self.has_heap(&f.ty)),
-            Shape::Tagged { variants, .. } => variants.iter().any(|(_, fs)| fs.iter().any(|f| self.has_heap(&f.ty))),
+            Shape::Record(fs) => fs.iter().any(|f| f.boxed || self.has_heap(&f.ty)),
+            Shape::Tagged { variants, .. } => variants.iter().any(|(_, fs)| fs.iter().any(|f| f.boxed || self.has_heap(&f.ty))),
             _ => false,
         }
     }
@@ -330,8 +332,8 @@ impl<'c, 'w> Types<'c, 'w> {
         let i = self.info(t);
         match &i.shape {
             Shape::List(_) | Shape::Map(..) => true,
-            Shape::Record(fs) => fs.iter().any(|f| self.has_mut_heap(&f.ty)),
-            Shape::Tagged { variants, .. } => variants.iter().any(|(_, fs)| fs.iter().any(|f| self.has_mut_heap(&f.ty))),
+            Shape::Record(fs) => fs.iter().any(|f| f.boxed || self.has_mut_heap(&f.ty)),
+            Shape::Tagged { variants, .. } => variants.iter().any(|(_, fs)| fs.iter().any(|f| f.boxed || self.has_mut_heap(&f.ty))),
             _ => false,
         }
     }

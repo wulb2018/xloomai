@@ -35,6 +35,7 @@ pub struct Sizes {
     doing: Vec<Ty>,
     /// 值里面直接放着自己的（X0326）。
     rings: HashSet<TypeId>,
+    boxed: HashMap<Ty, bool>,
 }
 
 /// 大小和对齐，规则同 spec/xir.md 第 3 节；以及拆开以后有多少部分。
@@ -174,6 +175,57 @@ impl<'c, 'w> Fx<'c, 'w> {
         s
     }
 
+    /// 只在作为字段或分支载荷时用。按实际类型判断，List 和 Map 截断路径（xir.md 3.3a）。
+    pub(super) fn boxed(&mut self, t: &Ty) -> bool {
+        let mut root = t.clone();
+        let mut aliases = HashSet::new();
+        loop {
+            match root {
+                Ty::Preview(x) => root = *x,
+                Ty::Adt(ref id, _) if self.adt_kind(id) == Some(DefKind::Distinct) => {
+                    if !aliases.insert(id.clone()) { return false }
+                    root = self.distinct_base(id).unwrap_or_default();
+                }
+                Ty::Adt(..) => break,
+                _ => return false,
+            }
+        }
+        if let Some(&b) = self.cx.sizes.borrow().boxed.get(&root) {
+            return b;
+        }
+        let mut todo = vec![root.clone()];
+        let mut seen = HashSet::new();
+        let mut boxed = false;
+        while let Some(x) = todo.pop() {
+            if x == root && !seen.is_empty() {
+                boxed = true;
+                break;
+            }
+            if !seen.insert(x.clone()) { continue }
+            match x {
+                Ty::Opt(a) | Ty::Preview(a) => todo.push(*a),
+                Ty::Res(a, b) => todo.extend([*a, *b]),
+                Ty::Union(xs) => todo.extend(xs),
+                Ty::Adt(ref id, ref args) => {
+                    if self.oversized_type(&x) || self.unfolds(&x).is_some() { continue }
+                    match self.adt_kind(id) {
+                        Some(DefKind::Distinct) => todo.extend(self.distinct_base(id)),
+                        Some(DefKind::Record) => todo.extend(self.record_fields(id, args).unwrap_or_default().into_iter().map(|(_, t)| t)),
+                        Some(DefKind::Choice) => todo.extend(self.variants(id, args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, t)| t)),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.cx.sizes.borrow_mut().boxed.insert(root, boxed);
+        boxed
+    }
+
+    fn part_size(&mut self, t: &Ty) -> Size {
+        if self.boxed(t) { scalar(8) } else { self.size(t) }
+    }
+
     /// 类型的大小。`t` 里不能有已经推断出来、还没代入的变量。
     fn size(&mut self, t: &Ty) -> Size {
         match t {
@@ -199,10 +251,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             sizes.of.insert(t.clone(), None);
             sizes.doing.push(t.clone());
         }
-        let all = |me: &mut Self, ts: &[Ty]| ts.iter().map(|x| me.size(x)).collect::<Vec<Size>>();
+        let all = |me: &mut Self, ts: &[Ty]| ts.iter().map(|x| me.part_size(x)).collect::<Vec<Size>>();
         let s = match t {
-            Ty::Opt(x) => tagged(&[NOTHING, self.size(x)]),
-            Ty::Res(a, b) => tagged(&[self.size(a), self.size(b)]),
+            Ty::Opt(x) => tagged(&[NOTHING, self.part_size(x)]),
+            Ty::Res(a, b) => tagged(&[self.part_size(a), self.part_size(b)]),
             Ty::Union(xs) => tagged(&all(self, xs)),
             Ty::Preview(x) => self.size(x),
             Ty::Anon(fs) => record(&fs.iter().map(|(_, x)| self.size(x)).collect::<Vec<Size>>()),
@@ -290,7 +342,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         let id = TypeId { m: self.m, name: name.name.clone() };
         let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
         let big = self.too_big(&t);
-        if self.cx.sizes.borrow().rings.contains(&id) {
+        if self.boxed(&t) || self.cx.sizes.borrow().rings.contains(&id) {
             // 绕的圈太大，`endless` 没有找到底。
             self.report(
                 diag("X0326", name.pos, format!("a value of `{}` contains itself in a circle, so it would never end", name.name)).hint("make one of them a list, such as `List[T]`"),
