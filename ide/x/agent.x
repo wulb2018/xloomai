@@ -4692,7 +4692,8 @@ strand Studio @1 {
 
     /// 读取当前步骤，等待网络或编译时仍可调用。
     tool status() -> String {
-        if busy and not current_meter.is_empty() and (phase.starts_with("第 ") or phase.starts_with("Round ")) {
+        // 存档可能来自另一种界面，两套都认“第 ”和“Round ”，不随界面翻译。
+        if busy and not current_meter.is_empty() and (phase.starts_with("\u{7b2c} ") or phase.starts_with("Round ")) {
             return "\{phase}\n\{current_meter}"
         }
         return phase

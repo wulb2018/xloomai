@@ -285,11 +285,8 @@ def run(command, lang, dest):
         for rust in folder.rglob('*.rs'):
             tr.source = str(rust)
             tr.code(rust.read_text(encoding='utf-8'), 'rust')
-    # 分批翻译期间未覆盖的 X 文字仍不能打包发布。
-    pages = tr.keys.copy()
     packages = list(generate_x(tr))
-    required = tr.keys if command == 'make' else pages
-    for key in sorted(required - table.keys()):
+    for key in sorted(tr.keys - table.keys()):
         tr.issues.append('缺译 ' + key)
     for key in sorted(table.keys() - tr.keys):
         tr.issues.append('多余 ' + key)
@@ -311,6 +308,12 @@ def run(command, lang, dest):
                 probe.html(content)
             if probe.keys or probe.issues or (name.endswith('.css') and HAN.search(content)):
                 tr.issues.append('残留汉字 ' + name)
+        for package, name, content in packages:
+            if name.endswith('.x'):
+                probe = Translate(lang, {})
+                probe.code(content, 'x')
+                if probe.keys or probe.issues:
+                    tr.issues.append(f'未译文字或标点 {package}/{name}')
         if folder.exists():
             tr.issues.extend('多余文件 '+p.name for p in folder.iterdir() if p.name not in files)
     for issue in tr.issues:
@@ -372,6 +375,22 @@ const n = f(x) / 2 / y; /* "收起" */ const r = /x\/"y/; // '收起'
             self.assertEqual(tr.code(body, 'x'), body)
             for word in terms:
                 self.assertIn(''.join(r'\u{%x}' % ord(c) for c in word), body)
+
+    def test_phases_and_tools(self):
+        tr = Translate('en', json.loads((ROOT/'ide/text/en.json').read_text(encoding='utf-8')))
+        agent = (ROOT/'ide/x/agent.x').read_text(encoding='utf-8')
+        for src, prefix in [(agent, '第 '), (tr.code(agent, 'x'), 'Round ')]:
+            self.assertIn(r'phase.starts_with("\u{7b2c} ") or phase.starts_with("Round ")', src)
+            lines = re.findall(r'set phase = copy\("([^"]*\\\{(?:rounds|turn)\}[^"]*)"', src)
+            self.assertTrue(lines)
+            for line in lines:
+                self.assertTrue(line.startswith(prefix), line)
+
+        def signatures(src):
+            return re.findall(r'^\s*\\\\(\w+)\|[^|\n]*\|([^|\n]*)$', src, re.M)
+        tools = (ROOT/'ide/x/dispatch.x').read_text(encoding='utf-8')
+        self.assertTrue(signatures(tools))
+        self.assertEqual(signatures(tools), signatures(tr.code(tools, 'x')))
 
     def test_commands(self):
         table = {'/撤回': '/undo', '请 /撤回 或 /打开 项目': 'Try /undo or /open demo', '先 /打开': 'First /open'}
