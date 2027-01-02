@@ -105,7 +105,7 @@ fn get(total: I64) -> I64 {
 
 ## X0171  Declaration is private to another module
 
-Only public declarations are visible through an import. Mark the intended entry point with `pub` in its defining module.
+Only public declarations are visible through an import. Mark the intended entry point with `pub` in its defining module. A public record can still have private fields. Construct it through a public function in its module and match only public fields with `..`.
 
 ```x error X0171
 // file: x.pack

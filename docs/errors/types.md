@@ -190,7 +190,7 @@ const count: U16 = 256
 
 ## X0322  Operator does not support these values
 
-An operator accepts specific types. Use Boolean operators to combine conditions.
+An operator accepts specific types. Use Boolean operators to combine conditions. A record or choice needs orderable fields to support ordering. Use `a.compare(b) < 0` for BigInt or Decimal.
 
 ```x error X0322
 fn get() -> Bool {
@@ -317,7 +317,7 @@ record Box {
 
 ## X0330  Unknown field or method
 
-Look up the members on the type of the value before the dot. Correct a spelling mistake or use a member declared by that type.
+Look up the members on the type of the value before the dot. Correct a spelling mistake or use a member declared by that type. For a missing map key, use `m.get(k).unwrap_or(default)`. The expression `m[k]` already returns the value. A generated `Color.all()` needs a non-generic choice with no data on any case.
 
 ```x error X0330
 record Box {
@@ -341,7 +341,7 @@ fn get(b: Box) -> I64 {
 
 ## X0331  Value cannot be called
 
-Parentheses invoke a function or method. Read a numeric parameter directly.
+Parentheses invoke a function or method. Read a numeric parameter directly. To list the cases of a simple choice, call `Color.all()` with parentheses. A case declared as `all` takes precedence. A map subscript takes exactly one key.
 
 ```x error X0331
 fn get(n: I64) -> I64 {
@@ -485,7 +485,7 @@ fn demo() -> Result[I64, String] {
 
 ## X0360  Type argument lacks a required capability
 
-A type passed to a generic function must satisfy the declared constraint. Use a sortable key for an `Order` constraint.
+A type passed to a generic function must satisfy the declared constraint. Use a sortable key for an `Order` constraint. If a field prevents sorting, select a key with `items.sorted_by(|x| x.name)`. A record with a private field cannot be encoded or decoded as JSON.
 
 ```x error X0360
 fn less[T: Order](a: T, b: T) -> Bool {

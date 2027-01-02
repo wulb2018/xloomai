@@ -244,7 +244,7 @@ for name in stock.keys() {
 log("\{pears}")
 ```
 
-There is no `stock["pear"]`, because the name might not be there. `keys()` returns names in the order they were added.
+`stock["pear"]` returns the count directly. A missing key stops the strand. `keys()` returns names in the order they were added.
 
 To get both the name and the value, use two names. The loop visits the original entries in insertion order, even if the body changes the map. `map_values` replaces each value.
 

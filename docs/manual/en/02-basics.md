@@ -205,6 +205,24 @@ The first loop prints `0: 1` and `0: 3`. The index starts at zero for each row. 
 
 The second loop prints 9, 7, 5, 3, 1. Reverse the range first, then take every second number. A step must be positive and have the same integer type as the bounds.
 
+### Updating a map entry
+
+```x 语句
+var lists: Map[String, List[I64]] = Map.new()
+const name = "a"
+if not lists.contains(name) {
+    set lists[name] = []
+}
+lists[name].push(3)
+log("\{lists[name]}")
+
+var counts: Map[String, I64] = Map.new()
+counts.update(key: name, start: 0, f: |n| n + 1)
+log("\{counts[name]}")
+```
+
+`set m[k] = v` adds or replaces an entry. Reading `m[k]` requires the key to exist. Use `m.get(k)` if it might be absent. You can change an existing value in place, as in `lists[name].push(3)`. For nested assignments, only the final key can be new. `update` applies the function to the old value or to `start` if the key is missing.
+
 ## Functions
 
 Recursion depth depends on how much stack space each call uses. Each thread gets 16 MiB by default. If you see `stack overflow`, add `--stack 64m` before `--` in `x run` to raise the stack size to 64 MiB per thread.

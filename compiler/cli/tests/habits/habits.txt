@@ -451,9 +451,19 @@ const m: Map[String, I64] = Map.new()
 log("\{m["a"]}")
 
 == f.map_set_idx X0330
-get a value with `m.get(key)`, which returns an Option, and put one in with `m.insert(key: key, value: value)`
+`m[k]` gives the value itself; use `m.get(k)` when the key may be missing
 var m: Map[String, I64] = Map.new()
 set m["a"] = 1
+log(m["a"].unwrap_or(0))
+
+== f.map_match_idx X0311
+`m[k]` gives the value itself; use `m.get(k)` when the key may be missing
+var m: Map[String, I64] = Map.new()
+set m["a"] = 1
+match m["a"] {
+    some(n) => log(n)
+    none => log(0)
+}
 log("\{m}")
 
 == f.map_ctor X0175
