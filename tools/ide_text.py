@@ -263,10 +263,10 @@ def command_issues(table):
     names = {}
     errors = []
     for key, text in sorted(table.items(), key=lambda pair: len(pair[0])):
-        commands = ZH_COMMAND.findall(key)
+        commands = ZH_COMMAND.findall(key.replace('\\n', '\n'))
         if not commands:
             continue
-        translated = EN_COMMAND.findall(text)
+        translated = EN_COMMAND.findall(re.sub(r'\{[0-9]+\}/[a-zA-Z0-9_./-]+', '', text.replace('\\n', '\n')))
         if len(commands) != len(translated):
             errors.append('命令数量不一致 ' + key)
             continue
