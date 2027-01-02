@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use x_syntax::ast::{ArmBody, Block, Expr, ExprKind, Pattern, StmtKind, StrSeg};
+use x_syntax::ast::{ArmBody, Block, Expr, ExprKind, Pattern, Stmt, StmtKind, StrSeg};
 
 /// 出现的一个名字：在哪里用到，或者声明了一个 `const`。
 enum Seen<'e> {
@@ -108,7 +108,11 @@ impl Walk<'_> {
     }
 
     fn block(&mut self, b: &Block) {
-        for s in &b.stmts {
+        self.stmts(&b.stmts);
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt]) {
+        for s in stmts {
             match &s.kind {
                 StmtKind::Unpack { pat, value } => {
                     self.expr(value);
@@ -194,6 +198,19 @@ pub fn names_expr(e: &Expr, out: &mut HashSet<String>) {
 
 pub fn names_block(b: &Block, out: &mut HashSet<String>) {
     collect(out, |w| w.block(b));
+}
+
+/// 在绑定所在的块内逆序收集最后一次使用。嵌套的分支、循环和捕获都算作整条语句的使用。
+pub fn uses(b: &Block) -> HashMap<String, (usize, usize)> {
+    let mut uses = HashMap::new();
+    for (i, s) in b.stmts.iter().enumerate().rev() {
+        walk(&mut |seen, _| {
+            if let Seen::Use(n) = seen {
+                uses.entry(n.to_owned()).or_insert((i, i)).0 = i;
+            }
+        }, |w| w.stmts(std::slice::from_ref(s)));
+    }
+    uses
 }
 
 /// 表达式里只出现一次、最多执行一次的名字。

@@ -210,11 +210,15 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     fn free_local(&mut self, root: &Bind, at: Value, ty: &Ty) {
-        let Some(mine) = &root.mine else { return };
         if !self.trials.is_empty() || matches!(self.try_, TryMode::Report | TryMode::Branch { .. })
             || self.borrowed(&root.name) || !self.cx.tys.has_mut_heap(ty) {
             return;
         }
+        self.free_mine(root, at, ty);
+    }
+
+    pub fn free_mine(&mut self, root: &Bind, at: Value, ty: &Ty) {
+        let Some(mine) = &root.mine else { return };
         let a = self.local_addr(mine).unwrap();
         let owned = self.b.load(MType::I8, a, 0);
         self.when(owned, |me| {

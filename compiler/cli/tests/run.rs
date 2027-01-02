@@ -173,6 +173,59 @@ strand Desk @1 {
 "#;
 
 #[test]
+fn recursive_parts_live_until_their_last_use() {
+    assert!(has_host());
+    let d = Dir::new("recursive");
+    d.write("tree.x", r#"choice Tree {
+    end(value: I64)
+    fork(a: Tree, b: Tree)
+}
+
+/// 检查深复制和拆树。
+strand Demo @1 {
+    /// 每次留下右子树。
+    tool walk() -> I64 {
+        var t = Tree.end(10)
+        for i in 0..200 {
+            set t = Tree.fork(a: Tree.end(i), b: t)
+        }
+        var rest = copy(t)
+        var total = 0
+        for i in 0..200 {
+            match rest {
+                end(_) => {
+                    return -1
+                }
+                fork(l, r) => {
+                    if l != Tree.end(199 - i) {
+                        return -2
+                    }
+                    set total = total + 1
+                    set rest = r
+                }
+            }
+        }
+        match t {
+            fork(a, b) => {
+                set t = b
+                wait 1ms
+                if a == Tree.end(199) and b == t and rest == Tree.end(10) {
+                    return total
+                }
+            }
+            end(_) => {
+                return -3
+            }
+        }
+        return -4
+    }
+}
+"#);
+    let (code, out, err) = d.x(&["run", "tree.x", "walk"], "");
+    assert_eq!((code, out.as_str()), (0, "200\n"), "{err}");
+}
+
+#[test]
 fn one_call_prints_its_result() {
     assert!(has_host());
     let d = Dir::new("once");

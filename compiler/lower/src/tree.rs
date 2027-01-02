@@ -67,8 +67,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let jobs = group.iter().cloned().map(|t| (t, 0, false)).collect();
                 let tmp = fl.b.host1(Host::OwnerCall);
                 let stack = fl.b.slot(24, 8);
-                let buffer = fl.b.alloc(tmp, 64 * 32, 8);
-                let cap = fl.b.i64(64);
+                // 只有一个待办项时直接留在当前栈帧，第二项才申请 64 项的表。
+                let buffer = fl.b.slot(32, 8);
+                let cap = fl.b.i64(1);
                 fl.b.store(buffer, stack, 0);
                 fl.b.store(cap, stack, 16);
                 Walker { op, owner: ps[0], tmp, stack, group, jobs }.run(fl, ps);
@@ -148,7 +149,9 @@ impl Walker {
         }
         fl.b.set_entry_switch(pop, k, end, &cases);
         fl.b.switch_to(end);
-        fl.b.op0(Op::Host(Host::Free { owner: self.tmp, ptr: data }));
+        let cap = fl.b.load(MType::I64, self.stack, 16);
+        let heap = fl.b.icmp(IntCC::Ne, cap, one);
+        fl.when(heap, |f| f.b.op0(Op::Host(Host::Free { owner: self.tmp, ptr: data })));
         fl.b.ret(&[]);
     }
 

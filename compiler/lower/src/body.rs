@@ -85,6 +85,8 @@ pub struct Bind {
     pub once: bool,
     /// 模式绑定或迭代元素仍借着哪个位置。
     pub loan: Option<String>,
+    /// 模式直接取出的盒子的原地址。只在能证明借用已经结束时拆走其中的值。
+    pub piece: Option<Local>,
     /// 运行时标志。可变部分确实归本局部的主人时才允许主动归还。
     pub mine: Option<Local>,
 }
@@ -346,7 +348,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
         let level = self.rounds.len();
-        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false, loan: None, mine: None });
+        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false, loan: None, piece: None, mine: None });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -410,6 +412,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     fn local_constructor(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Paren(x) => self.local_constructor(x),
+            _ if matches!(self.cx.typed.refs.get(&key(value)), Some(x_sema::typed::Ref::None | x_sema::typed::Ref::Variant { .. })) => true,
             ExprKind::List(xs) => xs.iter().all(|x| self.local_constructor(x)),
             ExprKind::Record { fields, rest: None, .. } => fields.iter().all(|(_, x)| self.local_constructor(x)),
             ExprKind::Call { args, .. } if matches!(self.cx.typed.calls.get(&key(value)), Some(Callee::Variant { .. })) => {
@@ -590,13 +593,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if top {
             self.once = Some(crate::names::used_once(b));
         }
+        let uses = self.scopes.last().filter(|scope| scope.iter().any(|x| x.piece.is_some() && x.loan.is_some()))
+            .map(|_| crate::names::uses(b));
         self.push();
         for (i, s) in b.stmts.iter().enumerate() {
             if !self.b.live() {
                 // 后面的语句走不到。
                 break;
             }
-            self.stmt(s);
+            if !self.take_part(s, i, uses.as_ref()) {
+                self.stmt(s);
+            }
             self.may_grow(s, &b.stmts[i + 1..]);
         }
         self.pop();
@@ -889,7 +896,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.brif(ok, yes, &[], no, &[]);
                 self.b.switch_to(yes);
                 self.bind_const(&name.name, &self.inner_of(&ty), V { v: payload, place: v.place, fresh: v.fresh });
-                self.mark_loan(loan);
+                if loan.is_some() && self.cx.tys.q.boxed(&self.inner_of(&ty)) {
+                    self.note_box(payload);
+                }
+                self.mark_parts(loan, value);
             }
         }
     }
@@ -1629,7 +1639,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.finish_return(val, rt, pos, false);
     }
 
-    fn finish_return(&mut self, val: Val, rt: &Ty, pos: Pos, built: bool) {
+    pub(crate) fn finish_return(&mut self, val: Val, rt: &Ty, pos: Pos, built: bool) {
         let val = if matches!(self.ret, RetMode::Forbidden) {
             val
         } else {
@@ -2044,7 +2054,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let (v, loan) = self.binding_source(V { v: sv, ..source }, scrutinee, &st, changes);
             let addr = match v.v { Val::M(a) => Some(a), _ => saddr };
             self.pattern(&arm.pat, v.v, addr, &st, next);
-            self.mark_loan(loan);
+            self.mark_parts(loan, scrutinee);
             if let Some(g) = &arm.guard {
                 let c = self.cond(g);
                 let ok = self.b.blk("guard");
@@ -2128,7 +2138,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 for (n, p) in fields {
                     let Some(f) = all.iter().find(|f| f.name == n.name) else { continue };
                     let fa = self.part_addr(addr, f.offset(), f.boxed);
-                    self.pattern_at(p, fa, &f.ty, fail);
+                    self.pattern_at(p, fa, &f.ty, fail, f.boxed);
                 }
             }
             Pattern::List { items, rest, .. } => {
@@ -2150,7 +2160,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         self.b.bin(BinaryOp::Isub, len, back)
                     };
                     let a = self.item_at(hdr, i, es);
-                    self.pattern_at(p, a, &et, fail);
+                    self.pattern_at(p, a, &et, fail, false);
                 }
                 if let Some((_, Some(name))) = rest {
                     let from = self.b.i64(at as i128);
@@ -2266,7 +2276,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         };
                         for (sp, f) in args.iter().flatten().zip(fields) {
                             let fa = self.part_addr(addr, f.offset(), f.boxed);
-                            self.pattern_at(sp, fa, &f.ty, fail);
+                            self.pattern_at(sp, fa, &f.ty, fail, f.boxed);
                         }
                     }
                 }
@@ -2287,10 +2297,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 检查放在 `addr` 的值。
-    fn pattern_at(&mut self, p: &Pattern, addr: Value, ty: &Ty, fail: Bid) {
+    fn pattern_at(&mut self, p: &Pattern, addr: Value, ty: &Ty, fail: Bid, boxed: bool) {
         let v = self.load_val(addr, ty);
         let at = matches!(self.repr(ty), Repr::Mem).then_some(addr);
         self.pattern(p, v, at, ty, fail);
+        if boxed && matches!(p, Pattern::Name { args: None, .. })
+            && !matches!(self.cx.typed.pats.get(&key(p)), Some(PatRef::Ctor { .. })) {
+            self.note_box(v);
+        }
     }
 
     // ------------------------------------------------------------ 比较

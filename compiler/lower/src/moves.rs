@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use x_sema::typed::{key, Callee, FnKey, Ref};
 use x_syntax::ast::{ArmBody, Block, Expr, ExprKind, FnDecl, ItemKind, MemberKind, Stmt, StmtKind};
 
-use crate::body::{Bind, Fl, Local, Own};
+use crate::body::{Bind, Fl, Local, Own, TryMode, Val};
 use crate::cx::{Cx, Job};
 use crate::names::once_in;
 
@@ -197,6 +197,106 @@ impl<'w> Found<'w> {
 }
 
 impl Fl<'_, '_, '_, '_> {
+    /// 即使跨过等待点，拆值时也要改原来的盒子，不能改帧中绑定的副本。
+    pub fn note_box(&mut self, v: Val) {
+        let Val::M(a) = v else { return };
+        let at = if self.frame.is_some() {
+            let slot = self.storage(&x_sema::ty::Ty::Int(x_sema::ty::IntK::I64));
+            let dst = self.local_addr(&slot).unwrap();
+            self.b.store(a, dst, 0);
+            slot
+        } else {
+            Local::Val(v)
+        };
+        self.scopes.last_mut().unwrap().last_mut().unwrap().piece = Some(at);
+    }
+
+    pub fn mark_parts(&mut self, loan: Option<String>, source: &Expr) {
+        if path(source) != loan.as_deref() {
+            for b in self.scopes.last_mut().unwrap() {
+                b.piece = None;
+            }
+        }
+        self.mark_loan(loan);
+    }
+
+    /// 只在本次绑定的块内拆值。回边会重新绑定，别的块借来的名字一律保留。
+    /// 根在绑定后已经出现过时也保留，避免把旧借用误认为新值的一部分。
+    pub fn take_part(&mut self, s: &Stmt, i: usize, uses: Option<&HashMap<String, (usize, usize)>>) -> bool {
+        if !self.cx.v2 || !self.trials.is_empty() || !matches!(self.try_, TryMode::Return) {
+            return false;
+        }
+        let (place, mut value) = match &s.kind {
+            StmtKind::Set { place, value } => (Some(place), value),
+            StmtKind::Return(Some(e)) => (None, e),
+            _ => return false,
+        };
+        let Some(n) = path(value) else { return false };
+        let Some(b) = self.lookup(n) else { return false };
+        let name = b.loan.as_deref().unwrap_or(n);
+        let Some(root) = self.lookup(name) else { return false };
+        if root.mine.is_none() || (place.is_none() && root.level != 0) { return false }
+        if let Some(lhs) = place {
+            if !matches!(&lhs.kind, ExprKind::Name(x) if x == name) || root.limit.is_some() { return false }
+        }
+        let ty = place.map_or_else(|| self.ret_ty.clone(), |_| root.ty.clone());
+        if self.ty_of(value) != ty || self.want_of(value).is_some_and(|w| w != ty) || !self.cx.tys.has_box(&ty) { return false }
+        let mut fields = Vec::new();
+        loop {
+            match &value.kind {
+                ExprKind::Paren(e) => value = e,
+                ExprKind::Field { base, name } => {
+                    if self.cx.typed.refs.contains_key(&key(value)) { return false }
+                    let info = self.cx.tys.info(&self.ty_of(base));
+                    let crate::layout::Shape::Record(fs) = &info.shape else { return false };
+                    let Some(f) = fs.iter().find(|f| f.name == name.name) else { return false };
+                    fields.push((f.offset(), f.boxed));
+                    value = base;
+                }
+                _ => break,
+            }
+        }
+        if b.loan.is_none() && fields.is_empty() { return false }
+        if b.loan.is_some() && b.piece.is_none() { return false }
+        for (depth, scope) in self.scopes.iter().rev().enumerate() {
+            for other in scope.iter().filter(|o| o.loan.as_deref() == Some(name)) {
+                let Some(u) = uses else { return false };
+                if depth != 1 || u.get(name).is_some_and(|&(first, _)| first < i)
+                    || u.get(&other.name).is_some_and(|&(_, last)| last > i) {
+                    return false;
+                }
+            }
+        }
+        let was = self.mark(s.pos);
+        let dst = self.local_addr(&root.local).unwrap();
+        let mut src = match &b.piece {
+            Some(Local::Val(Val::M(a))) => *a,
+            Some(slot) => {
+                let p = self.local_addr(slot).unwrap();
+                self.b.load(x_xir::MType::Ptr, p, 0)
+            }
+            None => dst,
+        };
+        for (offset, boxed) in fields.into_iter().rev() {
+            src = self.part_addr(src, offset, boxed);
+        }
+        let info = self.cx.tys.info(&ty);
+        let t = self.b.slot(info.size(), info.align());
+        self.b.memcpy(t, src, info.size());
+        if place.is_some() {
+            self.b.memset0(src, info.size());
+            self.free_mine(&root, dst, &ty);
+            self.b.memcpy(dst, t, info.size());
+        } else {
+            if let Some(a) = self.ret_limit.clone() {
+                self.check_written(Val::M(t), &ty, Some(&a), "the return value");
+            }
+            self.finish_return(Val::M(t), &ty, s.pos, true);
+        }
+        self.b.at = was;
+        true
+    }
+
     /// 仅在右侧的直接构造位置使用，赋值成功前不清空原槽。
     pub fn transfer(&self, place: &Expr, value: &Expr, own: Own) -> Option<String> {
         let mut lhs = place;
@@ -225,6 +325,14 @@ impl Fl<'_, '_, '_, '_> {
             names.retain(|n| !changed.contains(n));
         }
         names
+    }
+}
+
+fn path(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Name(n) => Some(n),
+        ExprKind::Paren(x) | ExprKind::Field { base: x, .. } => path(x),
+        _ => None,
     }
 }
 
