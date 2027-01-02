@@ -241,11 +241,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let w = self.cx.w;
         let Some(ast) = &w.files[file].ast else { return V::z() };
         let x_syntax::ast::ItemKind::Const(c) = &ast.items[item].kind else { return V::z() };
-        let saved = std::mem::replace(&mut self.cx.file, file);
-        let saved_sub = std::mem::take(&mut self.subst);
-        let v = self.expr_to(&c.value, ty);
-        self.subst = saved_sub;
-        self.cx.file = saved;
+        self.declared_value(file, Default::default(), &c.value, ty)
+    }
+
+    /// 模块常量和字段默认值都在声明的模块里求值，看不到调用处的局部名字。
+    fn declared_value(&mut self, file: usize, subst: std::collections::HashMap<String, Ty>, x: &Expr, ty: &Ty) -> V {
+        let file = std::mem::replace(&mut self.cx.file, file);
+        let saved = std::mem::replace(&mut self.subst, subst);
+        let scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
+        let v = self.expr_to(x, ty);
+        self.scopes = scopes;
+        self.subst = saved;
+        self.cx.file = file;
         v
     }
 
@@ -466,15 +473,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let x_syntax::ast::ItemKind::Record(r) = self.cx.tys.q.item(&d) else { return None };
         let x = r.fields.get(i)?.default.as_ref()?;
         let subst = r.generics.iter().map(|g| g.name.name.clone()).zip(args.iter().cloned()).collect();
-        // 在声明的文件里求值，不能让使用处的同名局部变量遮住常量。
-        let file = std::mem::replace(&mut self.cx.file, d.file);
-        let saved = std::mem::replace(&mut self.subst, subst);
-        let scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
-        let v = self.expr_to(x, ty);
-        self.scopes = scopes;
-        self.subst = saved;
-        self.cx.file = file;
-        Some(v)
+        Some(self.declared_value(d.file, subst, x, ty))
     }
 
     fn record_lit(&mut self, fields: &[(x_syntax::ast::Ident, Expr)], rest: Option<&Expr>, ty: &Ty) -> V {

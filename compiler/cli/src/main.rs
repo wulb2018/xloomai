@@ -66,9 +66,9 @@ const USAGE: &str = "usage:
   x run <directory> [host options] -- [argument]...
                                      run a command-line program with start in x.pack; everything after -- goes to it
   x check <file or directory>... [--fix] [--json]
-  x explain [code] [--json]       explain a diagnostic or list all codes
                                      check the source and report diagnostics; the exit code is 1 if there are errors.
                                      --fix first writes the changes that can be made automatically to the files
+  x explain [code] [--json]         explain a diagnostic or list all codes
   x parse <file>                    print the syntax tree
   x fmt [--check] <file or directory>...
                                      format the source (spec/format.md) in place; --check only lists the files

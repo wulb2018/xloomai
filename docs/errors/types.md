@@ -138,6 +138,32 @@ fn get(x: I64) -> I64 {
 }
 ```
 
+A record pattern must cover every field. Add `..` to ignore the remaining fields. Here only `x` is needed, so the second pattern skips `y` explicitly.
+
+```x error X0314
+record Point {
+    x: I64
+    y: I64
+}
+
+fn horizontal(p: Point) -> I64 {
+    const Point { x } = p
+    return x
+}
+```
+
+```x
+record Point {
+    x: I64
+    y: I64
+}
+
+fn horizontal(p: Point) -> I64 {
+    const Point { x, .. } = p
+    return x
+}
+```
+
 ## X0320  The types do not match
 
 Use a value of the declared type. X does not convert a string of digits to a number automatically. Remove the quotes if you meant to write a numeric literal.
