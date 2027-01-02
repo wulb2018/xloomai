@@ -49,6 +49,8 @@ enum Kind {
     Record(Fields),
     Choice(Vec<Fields>),
     Alias(usize),
+    /// 槽里只有指针，指向子节点描述的完整值。
+    Box(usize),
 }
 struct Node {
     size: usize,
@@ -77,7 +79,7 @@ impl<'a> Builder<'a> {
     }
     fn fields(&mut self, fs: &[FieldLayout]) -> Res<Fields> {
         fs.iter()
-            .map(|f| Ok((f.offset as usize, self.id(&xtype::parse(&f.ty)?)?)))
+            .map(|f| Ok((f.offset as usize, self.part_id(&xtype::parse(&f.ty)?)?)))
             .collect()
     }
     fn tuple(&mut self, ts: &[XType]) -> Res<Slot> {
@@ -97,6 +99,21 @@ impl<'a> Builder<'a> {
         ts.iter()
             .map(|t| self.layouts.of(t).map_err(|e| e.to_string()))
             .collect()
+    }
+    fn part_id(&mut self, t: &XType) -> Res<usize> {
+        if !self.layouts.part(t).map_err(|e| e.to_string())?.1 {
+            return self.id(t);
+        }
+        let name = format!("box {t}");
+        if let Some(&id) = self.index.get(&name) {
+            return Ok(id);
+        }
+        // 从外层记录第一次遇到递归字段时，子节点也可能指回这个盒子。
+        let id = self.nodes.len();
+        self.index.insert(name, id);
+        self.nodes.push(Node { size: 8, kind: Kind::Scalar });
+        self.nodes[id].kind = Kind::Box(self.id(t)?);
+        Ok(id)
     }
     fn id(&mut self, t: &XType) -> Res<usize> {
         let name = t.to_string();
@@ -123,13 +140,17 @@ impl<'a> Builder<'a> {
                 Kind::Sequence(row.size, row.fields)
             }
             "Option" | "Result" | "|" => {
-                let offset = xtype::tagged(&self.layouts(args)?).0 as usize;
+                let parts = args
+                    .iter()
+                    .map(|t| self.layouts.part(t).map(|(l, _)| l).map_err(|e| e.to_string()))
+                    .collect::<Res<Vec<_>>>()?;
+                let offset = xtype::tagged(&parts).0 as usize;
                 let mut arms = Vec::new();
                 if k == "Option" {
                     arms.push(None);
                 }
                 for a in args {
-                    arms.push(Some(self.id(a)?));
+                    arms.push(Some(self.part_id(a)?));
                 }
                 Kind::Tagged {
                     short: k != "|",
@@ -319,6 +340,24 @@ impl Codec {
                 io.window(|s| self.fields(fields, mem, s, d, true))
             }
             Kind::Sequence(stride, fields) => self.sequence(*stride, fields, mem, io, d),
+            Kind::Box(child) => {
+                let size = self.nodes[*child].size;
+                io.charge(size)?;
+                // 指针本身不占编码字节，也不增加值的嵌套层数。
+                if let Some(heap) = io.heap {
+                    let mut inner = vec![0; size];
+                    self.value(*child, &mut inner, io, depth)?;
+                    mem.copy_from_slice(&store(heap, &inner)?.to_le_bytes());
+                } else {
+                    let ptr = word(mem);
+                    if ptr == 0 {
+                        return Err("cannot read the value".into());
+                    }
+                    let mut inner = read(ptr, size)?;
+                    self.value(*child, &mut inner, io, depth)?;
+                }
+                Ok(())
+            }
             Kind::Alias(_) => unreachable!(),
         }
     }
@@ -526,5 +565,140 @@ impl Stream<'_> {
             self.data[pos..pos + 4].copy_from_slice(&((self.pos - pos - 4) as u32).to_le_bytes());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meter::Meter;
+    use x_xir::{Iface, IfaceMember, MemberKind};
+    use x_xir::{TypeDecl, TypeTable, Variant};
+
+    fn field(name: &str, ty: &str, offset: u64) -> FieldLayout {
+        FieldLayout { name: name.into(), ty: ty.into(), offset }
+    }
+    fn record(name: &str, size: u64, fields: Vec<FieldLayout>) -> TypeDecl {
+        TypeDecl { name: name.into(), pos: Default::default(), kind: TypeKind::Record { size, align: 8, fields } }
+    }
+    fn sample() -> TypeTable {
+        TypeTable::new(vec![
+            record("Node", 24, vec![field("value", "I64", 0), field("next", "Option[Node]", 8)]),
+            TypeDecl {
+                name: "Expr".into(), pos: Default::default(),
+                kind: TypeKind::Choice { size: 24, align: 8, variants: vec![
+                    Variant { name: "num".into(), fields: vec![field("value", "I64", 8)] },
+                    Variant { name: "add".into(), fields: vec![field("left", "Expr", 8), field("right", "Expr", 16)] },
+                ] },
+            },
+            record("Doc", 24, vec![field("root", "Expr", 0), field("name", "String", 8)]),
+            record("A", 16, vec![field("b", "Option[B]", 0)]),
+            record("B", 16, vec![field("a", "Option[A]", 0)]),
+            record("Tree", 8, vec![field("kids", "List[Tree]", 0)]),
+            TypeDecl { name: "Link".into(), kind: TypeKind::Distinct { base: "Node".into() }, pos: Default::default() },
+            record("Holder", 8, vec![field("link", "Link", 0)]),
+        ])
+    }
+
+    // 手排字节。记录和选择的数据有长度，指针不写进数据。
+    fn window(data: &[u8]) -> Vec<u8> {
+        [&(data.len() as u32).to_le_bytes()[..], data].concat()
+    }
+
+    #[test]
+    fn recursive_storage_bytes() {
+        let types = sample();
+        let heap = Heap::new(Meter::new());
+        let tail = window(&[&2i64.to_le_bytes()[..], &[0]].concat());
+        let node = window(&[&1i64.to_le_bytes()[..], &[1], &tail].concat());
+        let num = |n: i64| [&0u32.to_le_bytes()[..], &window(&n.to_le_bytes())].concat();
+        let expr = [&1u32.to_le_bytes()[..], &window(&[num(3), num(4)].concat())].concat();
+        let doc = window(&[&expr[..], &window(b"xy")].concat());
+        let pair = window(&[&[1u8][..], &window(&[0])].concat());
+        let tree = window(&[&1u32.to_le_bytes()[..], &window(&0u32.to_le_bytes())].concat());
+        for (ty, bytes) in [
+            ("Node", node.clone()), ("Expr", expr), ("Doc", doc),
+            ("A", pair.clone()), ("B", pair), ("Tree", tree), ("Holder", window(&node)),
+            ("Result[Node, I64]", [&[0u8][..], &node].concat()),
+            ("Node | I64", [&0u32.to_le_bytes()[..], &node].concat()),
+            ("List[Node]", [&2u32.to_le_bytes()[..], &node, &node].concat()),
+        ] {
+            let coder = Coder::new(types.layouts(), ty).unwrap();
+            let addr = coder.decode(bytes.clone(), &heap).unwrap();
+            assert_eq!(coder.encode(addr).unwrap(), bytes, "{ty}");
+            if ty == "Doc" {
+                let boxes = coder.codec.nodes.iter().filter(|n| matches!(n.kind, Kind::Box(_)));
+                assert_eq!(boxes.count(), 1);
+                let root = word(&read(addr, 8).unwrap());
+                assert_eq!(word(&read(root, 8).unwrap()), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn storage_counts_values_not_pointers() {
+        roomy(|| {
+            let types = sample();
+            let coder = Coder::new(types.layouts(), "Node")?;
+            let heap = Heap::new(Meter::new());
+            for count in [4900u32, 5100] {
+                let mut bytes = vec![];
+                for i in 0..count {
+                    bytes.extend((13 * (count - i) - 4).to_le_bytes());
+                    bytes.extend((i as i64).to_le_bytes());
+                    bytes.push(u8::from(i + 1 < count));
+                }
+                let decoded = coder.decode(bytes.clone(), &heap);
+                if count == 4900 {
+                    assert_eq!(coder.encode(decoded?)?, bytes);
+                } else {
+                    assert_eq!(decoded.unwrap_err(), "the value is nested more than 10000 levels deep");
+                }
+            }
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn remote_box_memory_limit() {
+        let mut wide = vec![field("next", "Option[Wide]", 0)];
+        for i in 1..=500 {
+            wide.push(field(&format!("x{i}"), "Option[I64]", i * 16));
+        }
+        let decl = Decl {
+            types: vec![record("Wide", 8016, wide), record("Holder", 8, vec![field("root", "Wide", 0)])],
+            iface: Iface {
+                name: "test.Remote".into(), major: 1, remote: true, pos: Default::default(),
+                members: vec![IfaceMember {
+                    name: "rows".into(), kind: MemberKind::Fn, params: vec![], ret: "List[Holder]".into(),
+                    fire: false, pay: false, commutes: false, pos: Default::default(),
+                }],
+            },
+        };
+        let codec = Codec::new(&decl).unwrap();
+        let slot = &codec.calls[0].1;
+        let meter = Meter::new();
+        let row = window(&window(&[]));
+        let data = |n: u32| [&n.to_le_bytes()[..], &row.repeat(n as usize)].concat();
+        {
+            let heap = Heap::new(meter.clone());
+            let err = codec.decode(slot, data(10_000), &heap).unwrap_err();
+            assert_eq!(err, "the value uses more than 64 MiB of memory");
+            assert!(meter.live() <= MAX_MEMORY);
+        }
+        assert_eq!(meter.live(), 0);
+        let heap = Heap::new(meter);
+        let result = codec.decode(slot, data(100), &heap).unwrap();
+        let header = read(word(&result), 24).unwrap();
+        assert_eq!(word(&header[8..]), 100);
+        for cell in read(word(&header), 800).unwrap().chunks_exact(8) {
+            assert_eq!(read(word(cell), 8016).unwrap(), vec![0; 8016]);
+        }
+        // 编码也要先扣额度，再访问指针。
+        let box_id = codec.nodes.iter().position(|n| matches!(n.kind, Kind::Box(_))).unwrap();
+        let mut io = Stream::encoder(REMOTE);
+        io.left = 8015;
+        assert_eq!(codec.value(box_id, &mut [0; 8], &mut io, 0).unwrap_err(),
+                   "the value uses more than 64 MiB of memory");
     }
 }
