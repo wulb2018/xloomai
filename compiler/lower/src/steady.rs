@@ -14,7 +14,7 @@ use crate::cx::Job;
 use crate::expr::arg_for;
 
 /// `e` 的值在哪个变量、字段里面：`a.b[i]`、`a.first()`、`a.get(k)?` 都在 `a` 里。
-fn root<'e>(fl: &Fl, e: &'e Expr) -> Option<&'e str> {
+pub(crate) fn root<'e>(fl: &Fl, e: &'e Expr) -> Option<&'e str> {
     match &e.kind {
         ExprKind::Name(n) => Some(n),
         ExprKind::Field { base, name } if matches!(base.kind, ExprKind::SelfRef) => Some(&name.name),
@@ -50,7 +50,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if let Some(k) = k {
             c.add_call(self.cx.typed, k);
         }
-        c.names.extend(recv.and_then(|r| root(self, r)).map(str::to_string));
+        if let Some(n) = recv.and_then(|r| root(self, r)) {
+            c.names.insert(n.to_owned());
+            c.in_place.insert(n.to_owned());
+        }
         c
     }
 
@@ -70,6 +73,44 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Some(n) => c.names.contains(n) || (c.waits && self.lookup(n).is_none_or(|b| matches!(b.local, Local::Recv { .. }))),
             None => true,
         }
+    }
+
+    /// 给模式和迭代保留源。局部变量只换了整个值时，先抄下槽里的字节即可。
+    /// 借用持续到绑定离开作用域，期间不得转移或回收原来的内容。
+    pub fn binding_source(&mut self, v: V, e: &Expr, ty: &Ty, changes: Changes) -> (V, Option<String>) {
+        if !v.place {
+            return (v, None);
+        }
+        let name = root(self, e);
+        let local = name.and_then(|n| self.lookup(n)).filter(|b| !matches!(b.local, Local::Recv { .. }));
+        let replace = local.is_some() && name.is_some_and(|n| changes.names.contains(n) && !changes.in_place.contains(n));
+        let mut val = v.v;
+        if replace {
+            if let Val::M(src) = val {
+                let i = self.cx.tys.info(ty);
+                let dst = self.b.slot(i.size(), i.align());
+                self.b.memcpy(dst, src, i.size());
+                val = Val::M(dst);
+            }
+        } else if self.risky(v, e, ty, |_| changes) {
+            return (V::fresh(self.settle(v, ty)), None);
+        }
+        let loan = local.and_then(|b| b.loan).or_else(|| name.map(str::to_owned));
+        (V::tmp(val), loan)
+    }
+
+    pub fn mark_loan(&mut self, loan: Option<String>) {
+        if let Some(n) = loan {
+            for b in self.scopes.last_mut().unwrap() {
+                b.loan = Some(n.clone());
+                b.unique = false;
+                b.once = false;
+            }
+        }
+    }
+
+    pub fn borrowed(&self, name: &str) -> bool {
+        self.scopes.iter().flatten().any(|b| b.loan.as_deref() == Some(name))
     }
 
     /// 同 [`Self::risky`]，会变时先留一份。

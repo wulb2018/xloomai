@@ -83,6 +83,10 @@ pub struct Bind {
     /// `const` 的内容不和别的名字共用；以后只用一次（moves.rs）。
     pub unique: bool,
     pub once: bool,
+    /// 模式绑定或迭代元素仍借着哪个位置。
+    pub loan: Option<String>,
+    /// 运行时标志。可变部分确实归本局部的主人时才允许主动归还。
+    pub mine: Option<Local>,
 }
 
 /// `return` 怎么交出值。
@@ -200,6 +204,8 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub gives: bool,
     /// 正在求 `return` 的值，这些名字可以直接交出去（moves.rs）。
     pub moving: HashSet<String>,
+    /// 整个换值时，右侧可以直接接收的局部名字及其主人。
+    pub passing: Option<(String, Own, Local)>,
     /// 正在降级的函数体里，只用一次的 `const`（names.rs）。
     pub once: Option<HashSet<String>>,
 }
@@ -227,6 +233,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             in_strand,
             gives: false,
             moving: HashSet::new(),
+            passing: None,
             once: None,
         }
     }
@@ -339,7 +346,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     pub fn bind(&mut self, name: &str, local: Local, ty: Ty, mutable: bool) {
         let level = self.rounds.len();
-        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false });
+        self.scopes.last_mut().expect("at least one scope").push(Bind { name: name.to_string(), local, ty, mutable, limit: None, grow: None, level, unique: false, once: false, loan: None, mine: None });
     }
 
     /// 给一个局部名字分配存放的地方：状态机里放进帧，否则放进栈上的位置。
@@ -387,22 +394,54 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 绑定一个可修改的名字（`var`）。
-    pub fn bind_var(&mut self, name: &str, ty: &Ty, v: V) {
+    pub fn bind_var(&mut self, name: &str, ty: &Ty, v: V, value: &Expr) {
         let l = self.storage(ty);
         let a = self.local_addr(&l).expect("a name that can change has an address");
         let val = self.owned(v, ty);
         self.store_val(a, val, ty);
         self.bind(name, l, ty.clone(), true);
+        if self.cx.v2 && self.cx.tys.has_mut_heap(ty) {
+            // owned 复制过的值和直接构造的容器归自己。仅凭 fresh 不能判断主人。
+            let mine = self.flag(!v.fresh || self.local_constructor(value));
+            self.scopes.last_mut().unwrap().last_mut().unwrap().mine = Some(mine);
+        }
+    }
+
+    fn local_constructor(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Paren(x) => self.local_constructor(x),
+            ExprKind::List(xs) => xs.iter().all(|x| self.local_constructor(x)),
+            ExprKind::Record { fields, rest: None, .. } => fields.iter().all(|(_, x)| self.local_constructor(x)),
+            ExprKind::Call { args, .. } if matches!(self.cx.typed.calls.get(&key(value)), Some(Callee::Variant { .. })) => {
+                args.iter().all(|a| self.local_constructor(&a.value))
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Bool(_) => true,
+            _ => matches!(self.cx.typed.calls.get(&key(value)), Some(Callee::Prelude(n)) if n == "Map.new" || n == "copy"),
+        }
+    }
+
+    /// 同层写入时，fresh 的内容可能来自外层或线（如 pop、remove）。保留转交，
+    /// 但整个容器在下次整换前都不能按本层的主人提前释放。跨层写入由 placed 重新安置。
+    pub fn note_part(&mut self, base: &Expr, value: &Expr, v: V, ty: &Ty) {
+        if !v.fresh || !self.cx.tys.has_mut_heap(ty) || self.local_constructor(value) {
+            return;
+        }
+        let Some(root) = crate::steady::root(self, base).and_then(|n| self.lookup(n)) else { return };
+        if root.level == self.rounds.len() {
+            if let Some(mine) = root.mine {
+                self.set_flag(&mine, false);
+            }
+        }
     }
 
     /// 读一个局部名字。
     pub fn read_local(&mut self, b: &Bind) -> V {
         match &b.local {
-            Local::Val(v) => V::tmp(*v),
+            Local::Val(v) => V { v: *v, place: b.loan.is_some(), fresh: false },
             l => {
                 let a = self.local_addr(l).expect("it has an address");
                 let v = self.load_val(a, &b.ty);
-                V { v, place: b.mutable, fresh: false }
+                V { v, place: b.mutable || b.loan.is_some(), fresh: false }
             }
         }
     }
@@ -600,7 +639,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let v = self.expr_to(value, &ty);
                 let limit = written.as_ref().filter(|t| crate::limits::has_refine(t));
                 self.check_written(v.v, &ty, limit, &format!("`{}`", name.name));
-                self.bind_var(&name.name, &ty, v);
+                self.bind_var(&name.name, &ty, v, value);
                 if let (Some(t), Some(b)) = (limit, self.scopes.last_mut().and_then(|s| s.last_mut())) {
                     b.limit = Some(std::rc::Rc::new(t.clone()));
                 }
@@ -623,7 +662,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.switch_to(head);
                 self.next_round(fresh);
                 self.push();
-                self.cond_to(cond, bodyb, exit);
+                self.cond_to(cond, bodyb, exit, |me| me.changed_by_block(body));
                 self.push_loop(exit, head, label);
                 self.block(body);
                 self.loops.pop();
@@ -704,7 +743,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 Some(u) => self.do_undo(expr, u),
                 None => {
                     if let ExprKind::Match { scrutinee, arms } = &expr.kind {
-                        self.match_(scrutinee, arms, None);
+                        self.match_(scrutinee, arms, None, None);
                     } else {
                         self.expr(expr);
                     }
@@ -804,7 +843,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 进入成功分支时才能读到条件绑定。调用者负责它的作用域。
-    fn cond_to(&mut self, c: &Cond, yes: Bid, no: Bid) {
+    fn cond_to(&mut self, c: &Cond, yes: Bid, no: Bid, during: impl FnOnce(&Self) -> x_sema::waits::Changes) {
         match c {
             Cond::Expr(e) => {
                 let test = self.cond(e);
@@ -814,10 +853,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Cond::Bind { name, value } => {
                 let ty = self.ty_of(value);
                 let v = self.expr(value);
+                let (v, loan) = self.binding_source(v, value, &ty, during(self));
                 let (ok, payload, _) = self.unwrap_parts(v, &ty);
                 self.b.brif(ok, yes, &[], no, &[]);
                 self.b.switch_to(yes);
                 self.bind_const(&name.name, &self.inner_of(&ty), V { v: payload, place: v.place, fresh: v.fresh });
+                self.mark_loan(loan);
             }
         }
     }
@@ -828,7 +869,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.push();
             let then = self.b.blk("then");
             let next = self.b.blk("elif");
-            self.cond_to(c, then, next);
+            self.cond_to(c, then, next, |me| me.changed_by_block(body));
             self.block(body);
             self.pop();
             self.b.jump(end, &[]);
@@ -1040,15 +1081,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         };
         let lv = self.expr(iter);
         // 循环体会改这个列表时（或者等待时别的调用可能改），遍历开始时的那一份。
-        let copy = self.risky(lv, iter, &lt, |me| me.changed_by_block(body));
-        // 直接遍历位置里的列表时，它可能在线的内存里。
-        let fresh = (!lv.place || copy) && self.can_fresh(body);
+        let mut changes = self.changed_by_block(body);
+        if f.first.is_none() && f.second.is_none() {
+            changes.in_place.clone_from(&changes.names);
+        }
+        let (lv, loan) = self.binding_source(lv, iter, &lt, changes);
+        let fresh = loan.is_none() && self.can_fresh(body);
         let lv = if fresh {
             self.own_names();
             let owner = self.owner();
             V { v: self.keep_val(owner, lv.v, &lt), place: false, fresh: lv.fresh }
-        } else if copy {
-            V::fresh(self.settle(lv, &lt))
         } else {
             lv
         };
@@ -1102,6 +1144,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let ev = self.load_val(addr, &et);
             self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
         }
+        self.mark_loan(loan);
         self.push_loop(exit, step, &f.label);
         self.block(body);
         self.loops.pop();
@@ -1329,9 +1372,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(n) if n == "copy") && args.len() == 1 => Some(&args[0].value),
             _ => None,
         };
-        let v = match inner {
-            Some(x) => self.expr_to(x, &pt),
-            None => self.expr_to(value, &pt),
+        let outer = self.outer_local(place);
+        let dest = outer.as_ref().map(|b| self.level_own(b.level));
+        let mut passed = None;
+        let v = if let Some(own) = dest {
+            let passing = self.cx.tys.has_mut_heap(&pt).then(|| self.transfer(place, value, own)).flatten()
+                .map(|n| (n, own, self.flag(false)));
+            let saved = std::mem::replace(&mut self.passing, passing);
+            let v = self.towards(dest, value, &pt);
+            passed = std::mem::replace(&mut self.passing, saved).map(|(_, _, flag)| flag);
+            v
+        } else {
+            self.expr_to(inner.unwrap_or(value), &pt)
         };
         if let Some(a) = self.written_place(place) {
             self.check_written(v.v, &pt, Some(&a), &format!("`{}`", crate::limits::place_text(place)));
@@ -1362,7 +1414,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                             self.check_written(key.v, &k, crate::tools::arg_of(Some(&a), "Map", 0),
                                 &format!("the key put into `{}`", crate::limits::place_text(base)));
                         }
-                        self.map_put(p, key, v, &k, &val);
+                        self.note_part(base, value, v, &val);
+                        self.map_put(base, p, key, v, &k, &val, dest.is_some());
                         return;
                     }
                 }
@@ -1374,6 +1427,22 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.unsupported(place.pos, "assigning to this kind of place", &Ty::Unit);
             return;
         };
+        if let Some(root) = outer {
+            if matches!(target.kind, ExprKind::Name(_)) {
+                self.replace_local(&root, p.addr, v.v, passed);
+            } else {
+                self.free_item(target, p.addr, &pt);
+                self.store_val(p.addr, v.v, &pt);
+            }
+            return;
+        }
+        if let ExprKind::Name(n) = &target.kind {
+            if let Some(mine) = self.lookup(n).and_then(|b| b.mine) {
+                self.set_flag(&mine, !v.fresh || inner.is_some() || self.local_constructor(value));
+            }
+        } else {
+            self.note_part(target, value, v, &pt);
+        }
         if inner.is_some() {
             let src = self.to_mem(v.v, &pt);
             let i = self.cx.tys.info(&pt);
@@ -1499,10 +1568,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn return_(&mut self, v: Option<&Expr>, pos: Pos) {
         let rt = self.ret_ty.clone();
+        let dest = (!self.rounds.is_empty() && self.cx.tys.has_heap(&rt)).then(|| self.level_own(0));
         let val = match v {
             Some(e) => {
                 self.moving = self.return_moves(e);
-                let x = self.expr_to(e, &rt);
+                let x = self.towards(dest, e, &rt);
                 self.moving.clear();
                 if let Some(a) = self.ret_limit.clone() {
                     self.check_written(x.v, &rt, Some(&a), "the return value");
@@ -1511,7 +1581,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             None => Val::Z,
         };
-        self.emit_return(val, &rt, pos);
+        self.finish_return(val, &rt, pos, dest.is_some());
     }
 
     /// 准备好要交出去的返回值。调用方当作新做的时（moves.rs），和别的名字共用的要复制一份；
@@ -1525,6 +1595,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     /// 交出返回值并结束。
     pub fn emit_return(&mut self, val: Val, rt: &Ty, pos: Pos) {
+        self.finish_return(val, rt, pos, false);
+    }
+
+    fn finish_return(&mut self, val: Val, rt: &Ty, pos: Pos, built: bool) {
         let val = if matches!(self.ret, RetMode::Forbidden) {
             val
         } else {
@@ -1535,6 +1609,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 RetMode::Slot { .. } if self.cx.v2 && self.rounds.is_empty() => {
                     let o = self.owner();
                     self.keep_val(o, val, rt)
+                }
+                _ if built => {
+                    self.quit_rounds(0);
+                    val
                 }
                 _ => self.carry_out(val, rt),
             }
@@ -1833,8 +1911,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     // ------------------------------------------------------------ match
 
     /// 将一个分支的值交给汇合块。走不到汇合块的分支不影响所有权。
-    fn branch_result(&mut self, x: &Expr, r: &Ty, end: Bid, slot: Option<Value>) -> bool {
-        let v = self.expr_to(x, r);
+    fn branch_result(&mut self, x: &Expr, r: &Ty, end: Bid, slot: Option<Value>, dest: Option<Own>) -> bool {
+        let v = self.towards(dest, x, r);
         if !self.b.live() {
             return true;
         }
@@ -1850,7 +1928,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         v.fresh || v.place
     }
 
-    pub fn if_value(&mut self, arms: &[(Cond, Expr)], else_: &Expr, r: &Ty) -> V {
+    pub fn if_value(&mut self, arms: &[(Cond, Expr)], else_: &Expr, r: &Ty, dest: Option<Own>) -> V {
         let repr = self.repr(r);
         let (end, params) = match repr {
             Repr::Scalar(t) => self.b.block("endif", &[t]),
@@ -1865,12 +1943,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             let yes = self.b.blk("then");
             let no = self.b.blk("elif");
             self.push();
-            self.cond_to(c, yes, no);
-            fresh &= self.branch_result(x, r, end, slot);
+            self.cond_to(c, yes, no, |me| me.changed_by([x]));
+            fresh &= self.branch_result(x, r, end, slot, dest);
             self.pop();
             self.b.switch_to(no);
         }
-        fresh &= self.branch_result(else_, r, end, slot);
+        fresh &= self.branch_result(else_, r, end, slot, dest);
         self.b.switch_to(end);
         match (repr, slot) {
             (Repr::Scalar(_), _) => V { v: Val::S(params[0]), place: false, fresh },
@@ -1880,11 +1958,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// `match`：`result` 为 `None` 时是语句，各分支的值不要。
-    pub fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], result: Option<&Ty>) -> V {
+    pub fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], result: Option<&Ty>, dest: Option<Own>) -> V {
         let st = self.ty_of(scrutinee);
         let sv = self.expr(scrutinee);
-        let sv = V { v: self.settle(sv, &st), place: false, fresh: sv.fresh };
-        let mut sv = sv.v;
+        // 条件失败仍要看后面的分支，先保护所有条件共用的那一份。
+        let source = self.steady(sv, scrutinee, &st, |me| me.changed_by(arms.iter().filter_map(|a| a.guard.as_ref())));
+        let mut sv = source.v;
         let mut saddr = match self.repr(&st) {
             Repr::Mem => Some(self.to_mem(sv, &st)),
             _ => None,
@@ -1920,7 +1999,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 sv = self.load_val(a, &st);
                 saddr = saddr.map(|_| a);
             }
-            self.pattern(&arm.pat, sv, saddr, &st, next);
+            let changes = match &arm.body {
+                ArmBody::Expr(x) => self.changed_by([x]),
+                ArmBody::Block(b) => self.changed_by_block(b),
+            };
+            let (v, loan) = self.binding_source(V { v: sv, ..source }, scrutinee, &st, changes);
+            let addr = match v.v { Val::M(a) => Some(a), _ => saddr };
+            self.pattern(&arm.pat, v.v, addr, &st, next);
+            self.mark_loan(loan);
             if let Some(g) = &arm.guard {
                 let c = self.cond(g);
                 let ok = self.b.blk("guard");
@@ -1930,7 +2016,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             match &arm.body {
                 ArmBody::Expr(x) => match result {
                     Some(r) => {
-                        fresh &= self.branch_result(x, r, end, rslot);
+                        fresh &= self.branch_result(x, r, end, rslot, dest);
                     }
                     None => {
                         self.expr(x);

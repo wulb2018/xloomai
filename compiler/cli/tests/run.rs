@@ -65,6 +65,85 @@ fn new_project_works_at_once() {
     }
 }
 
+#[test]
+fn replacing_parts_taken_from_other_owners() {
+    assert!(has_host());
+    let d = Dir::new("owners");
+    d.write("owners.x", r#"record Cell {
+    xs: List[I64]
+}
+
+record Bag {
+    xs: List[List[I64]]
+}
+
+fn (var b: Bag) take() -> List[I64] {
+    return b.xs.pop().unwrap_or([])
+}
+
+/// Ownership checks.
+strand Demo @1 {
+    var rows: List[List[I64]] = [[4], [5]]
+    var table: Map[I64, List[I64]] = Map.new()
+    var bag: Bag = Bag { xs: [[7]] }
+
+    /// Replace values from another owner.
+    tool run() -> I64 {
+        var todo = [[1], [2], [3]]
+        var total = 0
+        for i in 0..2 {
+            var out: List[List[I64]] = [[0]]
+            out.push(todo.pop().unwrap_or([]))
+            set total = total + out[1][0]
+            for j in 0..2 {
+                set out[1] = [j]
+            }
+            set total = total + out[1][0] + i
+        }
+        set table[0] = copy([6])
+        var items = [[0]]
+        var front = [[0]]
+        var last = [[0]]
+        items.push(rows.pop().unwrap_or([]))
+        front.insert(index: 0, item: table.remove(0).unwrap_or([]))
+        set last[0] = bag.take()
+        var d = Cell { xs: [0] }
+        set d.xs = rows.pop().unwrap_or([])
+        wait 1ms
+        set total = total + front[0][0] + last[0][0] + items[1][0] + d.xs[0]
+        for i in 0..2 {
+            set items = [[i]]
+            set front = [[i]]
+            set last = [[i]]
+            set d = Cell { xs: [i] }
+        }
+        var more = [[11], [8], [9], [10]]
+        for i in 0..1 {
+            var m: Map[I64, List[I64]] = Map.new()
+            m.insert(key: 0, value: more.pop().unwrap_or([]))
+            var n: Map[I64, List[I64]] = Map.new()
+            set n[0] = more.pop().unwrap_or([])
+            var t = Cell { xs: [0] }
+            set t.xs = more.pop().unwrap_or([])
+            var u: Map[I64, List[I64]] = Map.new()
+            u.update(key: 0, start: [], f: |xs| more.pop().unwrap_or(xs))
+            set total = total + u[0][0]
+            set total = total + m[0][0] + n[0][0] + t.xs[0] + i
+            for j in 0..2 {
+                set m[0] = [j]
+                set n[0] = [j]
+                set t.xs = [j]
+                set u[0] = [j]
+            }
+        }
+        return total
+    }
+}
+"#);
+    let (code, out, err) = d.x(&["run", "owners.x", "run"], "");
+    assert_eq!((code, out.as_str()), (0, "68\n"), "{err}");
+}
+
 const DESK: &str = r#"/// 柜台。
 strand Desk @1 {
     keep total: I64 = 0

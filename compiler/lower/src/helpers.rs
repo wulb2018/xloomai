@@ -315,11 +315,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     // ------------------------------------------------------------ 放掉
 
     /// 放掉 `at` 处的值在 `owner` 名下的每一块。线名下的值各有自己的一份（存进去时总是深复制），不会放两次。
-    pub fn drop_body(&mut self, owner: Value, at: Value, ty: &Ty) {
+    pub fn drop_body(&mut self, owner: Value, at: Value, ty: &Ty, local: bool) {
         let st = self.cx.tys.strip(ty);
         let info = self.cx.tys.info(&st);
         match info.shape.clone() {
-            Shape::Str => {
+            Shape::Str if !local => {
                 // 空字符串的地址没有意义。
                 let n = self.b.load(MType::I64, at, 8);
                 let z = self.b.i64(0);
@@ -339,7 +339,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let nul = self.b.null();
                 let has = self.b.icmp(IntCC::Ne, hdr, nul);
                 self.when(has, |me| {
-                    me.drop_each(owner, hdr, &item);
+                    me.drop_each(owner, hdr, &item, local);
                     let data = me.b.load(MType::Ptr, hdr, 0);
                     me.b.op0(Op::Host(Host::Free { owner, ptr: data }));
                     me.b.op0(Op::Host(Host::Free { owner, ptr: hdr }));
@@ -347,7 +347,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             Shape::Record(fs) => {
                 for f in fs {
-                    self.drop_field(owner, at, &f);
+                    self.drop_field(owner, at, &f, local);
                 }
             }
             Shape::Tagged { variants, .. } => {
@@ -358,7 +358,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                         let is = self.b.icmp(IntCC::Eq, tag, kv);
                         self.when(is, |me| {
                             for f in fs {
-                                me.drop_field(owner, at, f);
+                                me.drop_field(owner, at, f, local);
                             }
                         });
                     }
@@ -368,20 +368,20 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
-    fn drop_field(&mut self, owner: Value, at: Value, f: &crate::layout::Field) {
-        if self.cx.tys.has_heap(&f.ty) {
+    fn drop_field(&mut self, owner: Value, at: Value, f: &crate::layout::Field, local: bool) {
+        if self.drop_needed(&f.ty, local) {
             let a = self.b.padd(at, f.off as i64);
-            let d = self.helper_drop(&f.ty);
+            let d = self.helper_release(&f.ty, local);
             self.b.call(&d, &[owner, a], &[]);
         }
     }
 
     /// 放掉列表或映射（表头 `hdr`）的每一项，表头和数据块不动。
-    pub fn drop_each(&mut self, owner: Value, hdr: Value, item: &Ty) {
-        if !self.cx.tys.has_heap(item) {
+    pub fn drop_each(&mut self, owner: Value, hdr: Value, item: &Ty, local: bool) {
+        if !self.drop_needed(item, local) {
             return;
         }
-        let d = self.helper_drop(item);
+        let d = self.helper_release(item, local);
         let size = self.size(item);
         let n = self.call_rt("x.rt.list_len", &[hdr], &[MType::I64])[0];
         self.each(n, |me, i| {
@@ -394,7 +394,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// `cond` 是 1 时执行 `f` 生成的代码。
-    fn when(&mut self, cond: Value, f: impl FnOnce(&mut Self)) {
+    pub(crate) fn when(&mut self, cond: Value, f: impl FnOnce(&mut Self)) {
         let yes = self.b.blk("when");
         let end = self.b.blk("after");
         self.b.brif(cond, yes, &[], end, &[]);

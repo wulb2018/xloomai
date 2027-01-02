@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use x_sema::typed::{key, Callee, FnKey, Ref};
 use x_syntax::ast::{ArmBody, Block, Expr, ExprKind, FnDecl, ItemKind, MemberKind, Stmt, StmtKind};
 
-use crate::body::{Bind, Fl, Local};
+use crate::body::{Bind, Fl, Local, Own};
 use crate::cx::{Cx, Job};
 use crate::names::once_in;
 
@@ -197,13 +197,28 @@ impl<'w> Found<'w> {
 }
 
 impl Fl<'_, '_, '_, '_> {
+    /// 仅在右侧的直接构造位置使用，赋值成功前不清空原槽。
+    pub fn transfer(&self, place: &Expr, value: &Expr, own: Own) -> Option<String> {
+        let mut lhs = place;
+        while let ExprKind::Paren(x) = &lhs.kind {
+            lhs = x;
+        }
+        let ExprKind::Name(n) = &lhs.kind else { return None };
+        let b = self.lookup(n)?;
+        if !b.mutable || !own_copy(&b) || self.level_own(b.level) != own || self.borrowed(n)
+            || !self.trials.is_empty() || !once_in(value).contains(n) {
+            return None;
+        }
+        Some(n.clone())
+    }
+
     /// `return e` 以后局部的名字都不再用：`e` 里只出现一次、内容不和别人共用的，直接交出去。
     pub fn return_moves(&self, e: &Expr) -> HashSet<String> {
         if !self.cx.v2 {
             return HashSet::new();
         }
         let mut names = once_in(e);
-        names.retain(|n| self.lookup(n).is_some_and(|b| own_copy(&b)));
+        names.retain(|n| !self.borrowed(n) && self.lookup(n).is_some_and(|b| own_copy(&b)));
         if !names.is_empty() {
             // `return xs.pop()`：还要在原来的位置上改。
             let changed = self.changed_by([e]).names;
