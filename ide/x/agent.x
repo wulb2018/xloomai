@@ -852,7 +852,10 @@ strand Studio @1 {
         const schema = json.get[Catalog](value: data, path: "$") else {
             return err("内置 IDE 的工具说明损坏：\{path}。")
         }
-        if text.strip_prefix(s: path, prefix: "en/").unwrap_or(path) != "\{unit_name}.tools.json" or number(
+        if text.strip_prefix(
+            s: path,
+            prefix: "en/",
+        ).unwrap_or(path) != "\{unit_name}.tools.json" or number(
             v: data,
             key: "version",
         ) != 1 or schema.tools.is_empty() {
@@ -914,7 +917,10 @@ strand Studio @1 {
         const members = kit.list("") else {
             return err("无法读取发行包的工具目录。")
         }
-        const tools = desktop_files(target: platform, english: members.any(|item| item.path == "en"))?
+        const tools = desktop_files(
+            target: platform,
+            english: members.any(|item| item.path == "en"),
+        )?
         var sources: List[ExportSource] = []
         for file in tools {
             sources.push(inspect_export(path: file, image: false)?)
@@ -4693,8 +4699,10 @@ strand Studio @1 {
     /// 读取当前步骤，等待网络或编译时仍可调用。
     tool status() -> String {
         // 存档可能来自另一种界面，两套都认“第 ”和“Round ”，不随界面翻译。
-        if busy and not current_meter.is_empty() and (phase.starts_with("\u{7b2c} ") or phase.starts_with("Round ")) {
-            return "\{phase}\n\{current_meter}"
+        if busy and not current_meter.is_empty() {
+            if phase.starts_with("\u{7b2c} ") or phase.starts_with("Round ") {
+                return "\{phase}\n\{current_meter}"
+            }
         }
         return phase
     }
@@ -6819,7 +6827,10 @@ strand Studio @1 {
             }
             if input.starts_with("/换版记录 ") {
                 return switch_report(
-                    project_name: text.strip_prefix(s: input, prefix: "/换版记录 ").unwrap_or("").trim(),
+                    project_name: text.strip_prefix(
+                        s: input,
+                        prefix: "/换版记录 ",
+                    ).unwrap_or("").trim(),
                     review: false,
                 )
             }
