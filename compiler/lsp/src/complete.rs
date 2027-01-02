@@ -54,6 +54,7 @@ pub struct Before {
     pub quiet: bool,
     /// 光标前面（不算正在写的词）是一行的开头。
     pub line_start: bool,
+    condition: bool,
     /// 还没有闭合的括号，从外到内。
     open: Vec<Open>,
 }
@@ -163,7 +164,8 @@ pub fn before(text: &str, at: usize) -> Before {
     }
     let place = open.last().map_or(Place::Top, |o| o.place);
     let line_start = toks.last().is_none_or(|t| matches!(t.tok, Tok::NL | Tok::Doc(_) | Tok::P(P::LBrace | P::FatArrow) | Tok::Kw(Kw::Pub)));
-    Before { place, quiet, line_start, open }
+    let condition = toks.last().is_some_and(|t| matches!(t.tok, Tok::Kw(Kw::If | Kw::While)));
+    Before { place, quiet, line_start, condition, open }
 }
 
 trait ToksBefore {
@@ -260,10 +262,13 @@ const STMT: &[&str] = &[
     "const", "var", "set", "if", "for", "while", "match", "return", "break", "continue", "trial", "hold", "during", "reweave", "provide", "wait", "fire",
     "do", "pay", "together", "draft", "apply", "require",
 ];
-const EXPR: &[&str] = &["match", "not", "true", "false", "self", "do", "pay", "wait", "together", "reweave"];
+const EXPR: &[&str] = &["if", "match", "not", "true", "false", "self", "do", "pay", "wait", "together", "reweave"];
 const AFTER: &[&str] = &["and", "or", "in", "else", "within", "undo", "after", "compensate", "otherwise", "uses", "commutes", "optional", "as", "from"];
 
 fn keywords(b: &Before, test: bool) -> Vec<&'static str> {
+    if b.condition {
+        return [EXPR, &["const"]].concat();
+    }
     if !b.line_start {
         return match b.place {
             // 引号里的多是上下文词（grammar.md 2.4），只在特定的位置有含义。

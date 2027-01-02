@@ -250,6 +250,15 @@ impl<'a> Flow<'a> {
             ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, x)| self.expr(x)),
             // lambda 里不能等待（X0442），里面读的字段也不跟踪。
             ExprKind::Lambda { .. } => {}
+            ExprKind::If { arms, else_ } => {
+                let mut states = Vec::new();
+                for (c, x) in arms {
+                    self.condition(c);
+                    states.push(self.branch(|f| f.expr(x)));
+                }
+                states.push(self.branch(|f| f.expr(else_)));
+                self.locals = merge(states);
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 let mut base = self.locals.clone();
@@ -383,6 +392,16 @@ impl<'a> Flow<'a> {
         self.locals = merge(vec![zero, after]);
     }
 
+    fn condition(&mut self, c: &'a Cond) {
+        match c {
+            Cond::Expr(e) => self.expr(e),
+            Cond::Bind { name, value } => {
+                let ts = self.value(value);
+                self.locals.insert(name.name.clone(), ts);
+            }
+        }
+    }
+
     fn stmt(&mut self, s: &'a Stmt) {
         let m = self.temps.len();
         match &s.kind {
@@ -416,7 +435,7 @@ impl<'a> Flow<'a> {
             StmtKind::If { arms, else_ } => {
                 let mut states = Vec::new();
                 for (c, b) in arms {
-                    self.expr(c);
+                    self.condition(c);
                     states.push(self.branch(|f| f.block(b)));
                 }
                 match else_ {
@@ -431,10 +450,10 @@ impl<'a> Flow<'a> {
                 self.looping(|f| f.block(body));
             }
             StmtKind::While { cond, body } => {
-                self.expr(cond);
+                self.condition(cond);
                 self.looping(|f| {
                     f.block(body);
-                    f.expr(cond);
+                    f.condition(cond);
                 });
             }
             StmtKind::Trial { body, otherwise } => {

@@ -152,14 +152,14 @@ const s = !true
 log("\{s}")
 
 == f.ternary X0020
-to choose a value by a condition use `match`: `const x = match condition {`, then `true => a` and `false => b` on lines of their own, then `}`
+write `if x { a } else { b }`
 const a = true
 const s = a ? 1 : 2
 log("\{s}")
 
-== f.if_expr X0020
-to choose a value by a condition use `match`: `const x = match condition {`, then `true => a` and `false => b` on lines of their own, then `}`
-const s = if true { 1 } else { 2 }
+== f.if_expr X0035
+add `else { value }`; without it there is no value when the condition is false
+const s = if true { 1 }
 log("\{s}")
 
 == f.if_colon X0012
@@ -363,9 +363,16 @@ const a = "x"
 log("\{a?.len()}")
 
 == f.if_let X0020
-X has no `if let`: write `const x = value else { return ... }`, or `match value {` with `some(x) => ...` and `none => ...`
+write `if const x = value { ... }`
 const a: Option[I64] = some(1)
 if let some(x) = a {
+    log("\{x}")
+}
+
+== f.while_let X0020
+write `while const x = value { ... }`
+var xs = [1]
+while let some(x) = xs.pop() {
     log("\{x}")
 }
 

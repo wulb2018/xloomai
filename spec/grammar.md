@@ -477,13 +477,16 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 ### 6.3　控制流
 
 ```
-If     = "if" Expr Block { "else" "if" Expr Block } [ "else" Block ]
+If     = "if" Cond Block { "else" "if" Cond Block } [ "else" Block ]
 For    = "for" IDENT "in" Expr Block
-While  = "while" Expr Block
+While  = "while" Cond Block
+Cond   = Expr | "const" IDENT "=" Expr
 Trial  = "trial" Block [ "otherwise" Block ]
 Hold   = "hold" Block
 During = "during" IDENT Block
 ```
+
+`if const 名字 = 值` 取出 `Option` 里的值：是 `some` 就执行这一块，名字只在这一块里看得见。`while const` 每一圈重新求值，是 `none` 就结束。规则见 types.md 6.5。
 
 `during` 可以嵌套。它只能写成线的成员，或者直接写在织入体、另一个 `during` 体里，不能放进 `if`、循环、`trial`、函数等里面；同一条依赖路径只能有一个 `during`，路径里同一个键也不能出现两次。违反时报 `X0452`。写在织入体、`during` 体里的 `during` 可以使用外层在它前面定义的局部名字，看到的是外层执行到它时的值；外层的体执行完以后它才开始，外层这一次没执行到它（例如提前 `return`），它就不生效。
 
@@ -554,15 +557,19 @@ Primary  = INT | FLOAT | QTY | STR | CHAR | MSTR | "true" | "false" | "self"
          | RecordLit
          | Lambda
          | Match
+         | IfValue
          | Together
          | Replace
          | "weave" TypePath [ "as" IDENT ]
 RecordLit = TypePath "{" [ FieldInit { "," FieldInit } [ "," ] ] "}"
 FieldInit = IDENT ":" Expr
 Lambda   = "|" [ IDENT { "," IDENT } ] "|" Expr
+IfValue  = "if" Cond "{" Expr "}" { "else" "if" Cond "{" Expr "}" } "else" "{" Expr "}"
 Match    = "match" Expr "{" NL { Arm NL } "}"
 Arm      = Pattern [ "if" Expr ] "=>" ( Block | Expr )
 ```
+
+- **`if` 当表达式**：每个大括号里正好一个表达式，可以换行，一定要有 `else`（否则报 `X0035`）。一条语句开头的 `if` 总是语句。
 
 规则：
 

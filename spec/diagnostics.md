@@ -102,6 +102,7 @@ relight.x:9:1: error X0012: the indentation of line 9 says that the block opened
 | X0032 | 语 | `reweave` 块里混写了不能写在一起的操作，或者同一个键写了两次（grammar.md 6.4） |
 | X0033 | 语 | `wait` 写成了别的形状：有结果的写法只有 `wait 膜.字段 != 旧值`（grammar.md 6.5） |
 | X0034 | 语 | 嵌套超过 256 层（括号、语句块、类型、模式），或者 `a + b + ...`、`x.f().g()...`、`else if` 连着写超过 10000 项。报告后这个文件剩下的部分不再分析 |
+| X0035 | 语 | `if` 当表达式用，却没有写 `else` |
 | X0101 | 语 | 类型类名字不是 `UpperCamel` |
 | X0102 | 语 | 修改变量没写 `set` |
 | X0103 | 语 | 值类名字不是 `snake_case` |

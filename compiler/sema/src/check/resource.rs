@@ -294,7 +294,7 @@ impl<'a> Check<'a, '_> {
             StmtKind::If { arms, else_ } => {
                 let mut out = Flow::unreachable();
                 for (cond, block) in arms {
-                    self.expr(cond);
+                    self.expr(cond.value());
                     let before = self.flow.clone();
                     self.block(block);
                     out.join(&self.flow);
@@ -306,7 +306,11 @@ impl<'a> Check<'a, '_> {
                 out.join(&self.flow);
                 self.flow = out;
             }
-            StmtKind::While { cond, body } | StmtKind::For { iter: cond, body, .. } => {
+            StmtKind::While { cond, body } => {
+                self.expr(cond.value());
+                self.loop_body(body);
+            }
+            StmtKind::For { iter: cond, body, .. } => {
                 self.expr(cond);
                 self.loop_body(body);
             }
@@ -359,6 +363,18 @@ impl<'a> Check<'a, '_> {
                 if matches!(self.typed.calls.get(&key(e)), Some(Callee::Prelude(n)) if n == "fail") {
                     self.flow.ended = true;
                 }
+            }
+            ExprKind::If { arms, else_ } => {
+                let mut out = Flow::unreachable();
+                for (c, x) in arms {
+                    self.expr(c.value());
+                    let before = self.flow.clone();
+                    self.statement_expr(x);
+                    out.join(&self.flow);
+                    self.flow = before;
+                }
+                self.statement_expr(else_);
+                self.flow.join(&out);
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
@@ -445,6 +461,13 @@ impl<'a> Check<'a, '_> {
             ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
             ExprKind::Record { fields, .. } | ExprKind::Replace(fields) => fields.iter().for_each(|(_, x)| self.expr(x)),
             ExprKind::Plug(ops) => ops.iter().for_each(|(_, x)| self.expr(x)),
+            ExprKind::If { arms, else_ } => {
+                for (c, x) in arms {
+                    self.expr(c.value());
+                    self.expr(x);
+                }
+                self.expr(else_);
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for arm in arms {

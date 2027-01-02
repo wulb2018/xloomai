@@ -878,6 +878,13 @@ impl<'a> Walk<'a, '_> {
         self.pop();
     }
 
+    fn cond(&mut self, c: &'a Cond) {
+        self.expr(c.value());
+        if let Cond::Bind { name, .. } = c {
+            self.bind(name, "const", self.bind_ty(name));
+        }
+    }
+
     fn stmt(&mut self, s: &'a Stmt) {
         match &s.kind {
             StmtKind::Const(c) => {
@@ -918,8 +925,10 @@ impl<'a> Walk<'a, '_> {
             }
             StmtKind::If { arms, else_ } => {
                 for (c, b) in arms {
-                    self.expr(c);
+                    self.push();
+                    self.cond(c);
                     self.block(b);
+                    self.pop();
                 }
                 if let Some(b) = else_ {
                     self.block(b);
@@ -934,8 +943,10 @@ impl<'a> Walk<'a, '_> {
                 self.pop();
             }
             StmtKind::While { cond, body } => {
-                self.expr(cond);
+                self.push();
+                self.cond(cond);
                 self.block(body);
+                self.pop();
             }
             StmtKind::Trial { body, otherwise } => {
                 self.block(body);
@@ -1053,6 +1064,15 @@ impl<'a> Walk<'a, '_> {
                 }
                 self.expr(body);
                 self.pop();
+            }
+            ExprKind::If { arms, else_ } => {
+                for (c, x) in arms {
+                    self.push();
+                    self.cond(c);
+                    self.expr(x);
+                    self.pop();
+                }
+                self.expr(else_);
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);

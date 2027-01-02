@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use x_sema::ty::{prelude_err, Ty};
 use x_sema::typed::{key, Callee, PatRef};
-use x_syntax::ast::{self, Arm, ArmBody, Block, ConstDecl, Expr, ExprKind, Ident, Pattern, Pos, Stmt, StmtKind, StrSeg, Type};
+use x_syntax::ast::{self, Arm, ArmBody, Block, Cond, ConstDecl, Expr, ExprKind, Ident, Pattern, Pos, Stmt, StmtKind, StrSeg, Type};
 use x_xir::{BinaryOp, FloatCC, Host, IntCC, MType, Op, Term, Value};
 
 use crate::build::{Bid, FB};
@@ -610,12 +610,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.b.jump(head, &[]);
                 self.b.switch_to(head);
                 self.next_round(fresh);
-                let c = self.cond(cond);
-                self.b.brif(c, bodyb, &[], exit, &[]);
-                self.b.switch_to(bodyb);
+                self.push();
+                self.cond_to(cond, bodyb, exit);
                 self.loops.push((exit, head, self.open.len(), self.trials.len()));
                 self.block(body);
                 self.loops.pop();
+                self.pop();
                 self.b.jump(head, &[]);
                 self.b.switch_to(exit);
                 self.leave_round(from);
@@ -796,15 +796,34 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         }
     }
 
-    fn if_(&mut self, arms: &[(Expr, Block)], else_: Option<&Block>) {
+    /// 进入成功分支时才能读到条件绑定。调用者负责它的作用域。
+    fn cond_to(&mut self, c: &Cond, yes: Bid, no: Bid) {
+        match c {
+            Cond::Expr(e) => {
+                let test = self.cond(e);
+                self.b.brif(test, yes, &[], no, &[]);
+                self.b.switch_to(yes);
+            }
+            Cond::Bind { name, value } => {
+                let ty = self.ty_of(value);
+                let v = self.expr(value);
+                let (ok, payload, _) = self.unwrap_parts(v, &ty);
+                self.b.brif(ok, yes, &[], no, &[]);
+                self.b.switch_to(yes);
+                self.bind_const(&name.name, &self.inner_of(&ty), V { v: payload, place: v.place, fresh: v.fresh });
+            }
+        }
+    }
+
+    fn if_(&mut self, arms: &[(Cond, Block)], else_: Option<&Block>) {
         let end = self.b.blk("endif");
         for (c, body) in arms {
-            let cv = self.cond(c);
+            self.push();
             let then = self.b.blk("then");
             let next = self.b.blk("elif");
-            self.b.brif(cv, then, &[], next, &[]);
-            self.b.switch_to(then);
+            self.cond_to(c, then, next);
             self.block(body);
+            self.pop();
             self.b.jump(end, &[]);
             self.b.switch_to(next);
         }
@@ -1617,6 +1636,53 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ match
 
+    /// 将一个分支的值交给汇合块。走不到汇合块的分支不影响所有权。
+    fn branch_result(&mut self, x: &Expr, r: &Ty, end: Bid, slot: Option<Value>) -> bool {
+        let v = self.expr_to(x, r);
+        if !self.b.live() {
+            return true;
+        }
+        let val = self.settle(v, r);
+        match (self.repr(r), val) {
+            (Repr::Scalar(_), Val::S(s)) => self.b.jump(end, &[s]),
+            (Repr::Mem, val) => {
+                self.store_val(slot.expect("a result in memory has a slot"), val, r);
+                self.b.jump(end, &[]);
+            }
+            _ => self.b.jump(end, &[]),
+        }
+        v.fresh || v.place
+    }
+
+    pub fn if_value(&mut self, arms: &[(Cond, Expr)], else_: &Expr, r: &Ty) -> V {
+        let repr = self.repr(r);
+        let (end, params) = match repr {
+            Repr::Scalar(t) => self.b.block("endif", &[t]),
+            _ => (self.b.blk("endif"), Vec::new()),
+        };
+        let slot = matches!(repr, Repr::Mem).then(|| {
+            let i = self.cx.tys.info(r);
+            self.b.slot(i.size(), i.align())
+        });
+        let mut fresh = true;
+        for (c, x) in arms {
+            let yes = self.b.blk("then");
+            let no = self.b.blk("elif");
+            self.push();
+            self.cond_to(c, yes, no);
+            fresh &= self.branch_result(x, r, end, slot);
+            self.pop();
+            self.b.switch_to(no);
+        }
+        fresh &= self.branch_result(else_, r, end, slot);
+        self.b.switch_to(end);
+        match (repr, slot) {
+            (Repr::Scalar(_), _) => V { v: Val::S(params[0]), place: false, fresh },
+            (Repr::Mem, Some(s)) => V { v: Val::M(s), place: false, fresh },
+            _ => V::z(),
+        }
+    }
+
     /// `match`：`result` 为 `None` 时是语句，各分支的值不要。
     pub fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], result: Option<&Ty>) -> V {
         let st = self.ty_of(scrutinee);
@@ -1668,20 +1734,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             match &arm.body {
                 ArmBody::Expr(x) => match result {
                     Some(r) => {
-                        let v = self.expr_to(x, r);
-                        if self.b.live() {
-                            fresh &= v.fresh || v.place;
-                            let val = self.settle(v, r);
-                            match (rrepr, val) {
-                                (Some(Repr::Scalar(_)), Val::S(s)) => self.b.jump(end, &[s]),
-                                (Some(Repr::Mem), v) => {
-                                    let rs = rslot.expect("a result in memory has a slot");
-                                    self.store_val(rs, v, r);
-                                    self.b.jump(end, &[]);
-                                }
-                                _ => self.b.jump(end, &[]),
-                            }
-                        }
+                        fresh &= self.branch_result(x, r, end, rslot);
                     }
                     None => {
                         self.expr(x);
