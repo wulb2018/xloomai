@@ -1064,7 +1064,13 @@ fn r15_rt03_build_exe_options_errors_json_licenses_and_paths() {
         s.write_all(b"cat ok\n").unwrap();
     }
     let out_run = running.wait_with_output().unwrap();
-    assert_eq!(out_run.status.code(), Some(0));
+    assert_eq!(
+        out_run.status.code(),
+        Some(0),
+        "rt-03 A3 旧进程应退出 0: stdout={} stderr={}",
+        String::from_utf8_lossy(&out_run.stdout),
+        String::from_utf8_lossy(&out_run.stderr)
+    );
     assert_eq!(String::from_utf8_lossy(&out_run.stdout), "cat ok\n");
     if cfg!(windows) {
         assert_eq!(fs::read(&busy_exe).unwrap(), before_bytes, "rt-03 A3 写入失败后旧文件必须完好");
@@ -1078,11 +1084,17 @@ fn r15_rt03_build_exe_options_errors_json_licenses_and_paths() {
             .unwrap();
         {
             let mut s = after_run.stdin.take().unwrap();
-            s.write_all(b"new ok\n").unwrap();
+            s.write_all(b"new cat ok\n").unwrap();
         }
         let out_after = after_run.wait_with_output().unwrap();
-        assert_eq!(out_after.status.code(), Some(0));
-        assert_eq!(String::from_utf8_lossy(&out_after.stdout), "new ok\n");
+        assert_eq!(
+            out_after.status.code(),
+            Some(0),
+            "linux-03 A6 替换后的新程序应退出 0: stdout={} stderr={}",
+            String::from_utf8_lossy(&out_after.stdout),
+            String::from_utf8_lossy(&out_after.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out_after.stdout), "new cat ok\n");
     }
 
     // --- A4: 读目录包：未放行提示 / {exe}/data 无绝对路径提醒 / 绝对路径提醒 ---
