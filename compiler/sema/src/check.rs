@@ -2373,7 +2373,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
         let pt = self.expr(place, None);
         if let ExprKind::Index { base, .. } = &place.kind {
-            if self.typed.types.get(&key(base)).cloned().is_some_and(|t| self.zonk(&t) == Ty::Bytes) {
+            if self.typed.types.get(&key(&**base)).cloned().is_some_and(|t| self.zonk(&t) == Ty::Bytes) {
                 self.report(
                     diag("X0712", place.pos, "the contents of a Bytes value cannot be changed")
                         .hint("collect the bytes in a `List[U8]`, change that, then write `Bytes.of(list)`"),

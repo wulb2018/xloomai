@@ -4,6 +4,7 @@
 
 语言和标准库：
 
+- 修复 `set b[0]` 修改 `Bytes` 时漏报 X0712 的问题。左右移位可以连续写，混用其他运算符时，X0301 指出实际相邻的两个符号。
 - `for i, x in xs` 同时取序号和值，`for k, v in m` 遍历映射。范围支持 `reversed()` 和 `step`，`break` 和 `continue` 可以指定外层循环的标签。
 - `if` 可以选值，如 `if member { 80 } else { 100 }`。`if const`、`while const` 可以直接取出 `Option` 里的值。
 - 位运算：`&` `|` `^` `~` `<<` `>>`，整数的 `count_ones`、`leading_zeros`、`trailing_zeros`、`rotate_left`、`rotate_right`，还有 `checked_*`、`wrapping_*` 和 `wrap_to[U8](x)`。位移和 `&` 这些混着写时要加括号。

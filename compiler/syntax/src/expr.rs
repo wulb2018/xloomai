@@ -106,10 +106,10 @@ impl Parser {
         *self.peek_n(1) == Tok::P(P::Pipe) && a.line == b.line && a.end == b.start
     }
 
-    /// 第 3 层：加减、乘除、每一种位运算各算一类，同一串里只能用一类。
+    /// 第 3 层：加减、乘除、移位各一类，按位与、或、异或各一类，同一串里只能用一类。
     fn arith(&mut self) -> PResult<Expr> {
         let mut lhs = self.unary()?;
-        let mut group: Option<BinOp> = None;
+        let mut group: Option<(BinOp, BinOp)> = None;
         let mut reported = false;
         loop {
             let op = match self.peek() {
@@ -129,20 +129,21 @@ impl Parser {
             let kind = match op {
                 BinOp::Sub => BinOp::Add,
                 BinOp::Div | BinOp::Rem => BinOp::Mul,
+                BinOp::Shr => BinOp::Shl,
                 _ => op,
             };
-            if let Some(g) = group.filter(|g| *g != kind && !reported) {
+            if let Some((_, prev)) = group.filter(|(g, _)| *g != kind && !reported) {
                 reported = true;
                 let pos = self.pos();
-                let d = if g.is_bit() || op.is_bit() {
-                    Diag::new("X0301", pos.line, pos.col, format!("`{}` cannot follow `{}` without parentheses", op.as_str(), g.as_str()))
+                let d = if prev.is_bit() || op.is_bit() {
+                    Diag::new("X0301", pos.line, pos.col, format!("`{}` cannot follow `{}` without parentheses", op.as_str(), prev.as_str()))
                         .hint("add parentheses to show which part is computed first, such as (a << 8) | b")
                 } else {
                     Diag::new("X0301", pos.line, pos.col, "`+` `-` and `*` `/` `%` cannot be mixed in one chain").hint("add parentheses to show which part goes first, such as a + (b * c)")
                 };
                 self.error(d);
             }
-            group.get_or_insert(kind);
+            group = Some((kind, op));
             self.longer()?;
             self.bump();
             let rhs = self.unary()?;
