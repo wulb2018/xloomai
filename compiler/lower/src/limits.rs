@@ -234,7 +234,7 @@ impl Fl<'_, '_, '_, '_> {
             }
             ExprKind::Index { base, .. } => {
                 let a = self.written_place(base)?;
-                arg_of(Some(&a), "List", 0).cloned()
+                arg_of(Some(&a), "List", 0).or_else(|| arg_of(Some(&a), "Map", 1)).cloned()
             }
             ExprKind::Paren(x) => self.written_place(x),
             _ => None,

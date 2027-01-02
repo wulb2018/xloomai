@@ -13,6 +13,13 @@ use crate::layout::{Repr, Shape};
 use crate::limits::place_text;
 use crate::tools::{arg_of, refine_of};
 
+/// 只保留下标的值，不提前取元素的地址。
+#[derive(Clone, Copy)]
+pub enum At {
+    Item(Value),
+    Key(V),
+}
+
 /// 整数字面量的值（可以带 `_`、`0x`、`0b`、`0o`）。
 pub fn parse_int(s: &str) -> Option<i128> {
     let t: String = s.chars().filter(|c| *c != '_').collect();
@@ -289,7 +296,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 先求出位置里的各个下标，从左到右。下标里的调用可能让前面的列表换了存放的地方，所以全部求完再算地址（[`Self::place_at`]）。
-    pub fn indexes(&mut self, e: &Expr) -> Vec<Value> {
+    pub fn indexes(&mut self, e: &Expr) -> Vec<At> {
         let mut out = Vec::new();
         if self.is_place(e) {
             self.push_indexes(e, &mut out);
@@ -297,14 +304,19 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         out
     }
 
-    fn push_indexes(&mut self, e: &Expr, out: &mut Vec<Value>) {
+    fn push_indexes(&mut self, e: &Expr, out: &mut Vec<At>) {
         match &e.kind {
             ExprKind::Field { base, .. } if !matches!(base.kind, ExprKind::SelfRef) => self.push_indexes(base, out),
             ExprKind::Paren(x) => self.push_indexes(x, out),
             ExprKind::Index { base, args } => {
                 self.push_indexes(base, out);
-                if let Some(Val::S(i)) = args.first().map(|a| self.expr(a).v) {
-                    out.push(i);
+                let Some(a) = args.first() else { return };
+                if let Ty::Map(k, _) = self.cx.tys.strip(&self.ty_of(base)) {
+                    // 后续下标、参数甚至回调都可能改掉键所在的位置。
+                    let x = self.expr_to(a, &k);
+                    out.push(At::Key(V::tmp(self.settle(x, &k))));
+                } else if let Val::S(i) = self.expr(a).v {
+                    out.push(At::Item(i));
                 }
             }
             _ => {}
@@ -312,7 +324,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 位置的地址；`at` 是 [`Self::indexes`] 求好的下标。
-    pub fn place_at(&mut self, e: &Expr, at: &mut std::vec::IntoIter<Value>) -> Option<PlaceV> {
+    pub fn place_at(&mut self, e: &Expr, at: &mut std::vec::IntoIter<At>) -> Option<PlaceV> {
         match &e.kind {
             ExprKind::Name(n) => {
                 if let Some(b) = self.lookup(n) {
@@ -353,13 +365,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             }
             ExprKind::Index { base, .. } => {
                 let bt = self.ty_of(base);
-                let Ty::List(et) = self.cx.tys.strip(&bt) else { return None };
                 let p = self.place_at(base, at)?;
                 let hdr = self.b.load(MType::Ptr, p.addr, 0);
-                let i = at.next()?;
-                let es = self.size(&et);
-                let esv = self.b.i64(i128::from(es));
-                let addr = self.call_rt("x.rt.list_at", &[hdr, i, esv], &[MType::Ptr])[0];
+                let addr = match (self.cx.tys.strip(&bt), at.next()?) {
+                    (Ty::List(et), At::Item(i)) => {
+                        let es = self.size(&et);
+                        let esv = self.b.i64(i128::from(es));
+                        self.call_rt("x.rt.list_at", &[hdr, i, esv], &[MType::Ptr])[0]
+                    }
+                    (Ty::Map(k, v), At::Key(key)) => self.map_at(hdr, key, &k, &v, e.pos),
+                    _ => return None,
+                };
                 Some(PlaceV { addr, ..p })
             }
             ExprKind::Paren(x) => self.place_at(x, at),
@@ -435,6 +451,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             return V::fresh(self.load_val(a, ty));
         }
         let Val::S(hdr) = bv.v else { return self.dummy(ty) };
+        if let Ty::Map(k, v) = self.cx.tys.strip(&self.ty_of(base)) {
+            let key = self.expr_to(ix, &k);
+            let addr = self.map_at(hdr, key, &k, &v, e.pos);
+            return V { v: self.load_val(addr, ty), ..bv };
+        }
         let Val::S(i) = self.expr(ix).v else { return self.dummy(ty) };
         let es = self.size(ty);
         let esv = self.b.i64(i128::from(es));
@@ -1941,7 +1962,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// `Map` 的方法（types.md 附录 A）；布局和支撑函数见 xir.md 3.6、rt.xir。
     #[allow(clippy::too_many_arguments)]
     fn map_method(&mut self, base: &Expr, k: &Ty, v: &Ty, n: &str, args: &[Arg], ty: &Ty, pos: Pos) -> V {
-        // 只有 `insert` 有两个参数；别的方法的参数可以不写名字。
+        if n == "update" {
+            return self.map_update(base, k, v, args, pos);
+        }
         let params = [("key".to_string(), k.clone()), ("value".to_string(), v.clone())];
         let params = if n == "insert" { &params[..] } else { &params[..1] };
         if matches!(n, "insert" | "remove" | "clear") {
@@ -2139,37 +2162,63 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(key.v, k, arg_of(Some(a), "Map", 0), &format!("the key put into `{what}`"));
             self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("the value put into `{what}`"));
         }
+        if let Some(value) = value {
+            self.map_put(p, key, value, k, v);
+            return V::z();
+        }
+        let hdr = self.b.load(MType::Ptr, p.addr, 0);
+        let (m, i, has) = self.map_lookup(hdr, key, k, v);
+        let res = self.map_some(ty, has, |me| {
+            let data = me.b.load(MType::Ptr, hdr, 0);
+            let off = me.b.bin(BinaryOp::Imul, i, m.size);
+            let a = me.b.paddv(data, off);
+            me.b.padd(a, m.value as i64)
+        }, v);
+        let cut = self.b.blk("cut");
+        let end = self.b.blk("removed");
+        self.b.brif(has, cut, &[], end, &[]);
+        self.b.switch_to(cut);
+        // 取出来的值这次调用里还能读，见 rounds.rs。
+        let data = self.b.load(MType::Ptr, hdr, 0);
+        let off = self.b.bin(BinaryOp::Imul, i, m.size);
+        let a = self.b.paddv(data, off);
+        self.drop_at(p.own, a, &m.pair);
+        self.call_rt("x.rt.map_cut", &[hdr, i, m.size, m.hash], &[]);
+        self.b.jump(end, &[]);
+        self.b.switch_to(end);
+        V::fresh(Val::M(res))
+    }
+
+    fn map_lookup(&mut self, hdr: Value, key: V, k: &Ty, v: &Ty) -> (crate::helpers::MapParts, Value, Value) {
         let kp = self.to_mem(key.v, k);
         let m = self.map_parts(k, v);
         let eq = self.map_eq(k);
-        let hdr = self.b.load(MType::Ptr, p.addr, 0);
         let i = self.call_rt("x.rt.map_find", &[hdr, kp, m.size, eq, m.hash], &[MType::I64])[0];
         let z = self.b.i64(0);
         let has = self.b.icmp(IntCC::Sge, i, z);
-        if n == "remove" {
-            let res = self.map_some(ty, has, |me| {
-                let data = me.b.load(MType::Ptr, hdr, 0);
-                let off = me.b.bin(BinaryOp::Imul, i, m.size);
-                let a = me.b.paddv(data, off);
-                me.b.padd(a, m.value as i64)
-            }, v);
-            let cut = self.b.blk("cut");
-            let end = self.b.blk("removed");
-            self.b.brif(has, cut, &[], end, &[]);
-            self.b.switch_to(cut);
-            // 取出来的值这次调用里还能读，见 rounds.rs。
-            let data = self.b.load(MType::Ptr, hdr, 0);
-            let off = self.b.bin(BinaryOp::Imul, i, m.size);
-            let a = self.b.paddv(data, off);
-            self.drop_at(p.own, a, &m.pair);
-            self.call_rt("x.rt.map_cut", &[hdr, i, m.size, m.hash], &[]);
-            self.b.jump(end, &[]);
-            self.b.switch_to(end);
-            return V::fresh(Val::M(res));
-        }
+        (m, i, has)
+    }
+
+    fn map_at(&mut self, hdr: Value, key: V, k: &Ty, v: &Ty, pos: Pos) -> Value {
+        let was = self.mark(pos);
+        let (m, i, has) = self.map_lookup(hdr, key, k, v);
+        let good = self.b.blk("found");
+        let bad = self.b.blk("missing");
+        self.b.brif(has, good, &[], bad, &[]);
+        self.b.switch_to(bad);
+        self.fail_text("the map has no such key");
+        self.b.switch_to(good);
+        self.b.at = was;
+        let a = self.item_at(hdr, i, m.size);
+        self.b.padd(a, m.value as i64)
+    }
+
+    /// 整项赋值、insert 和 update 共用。换值时保留原来的键和插入顺序。
+    pub fn map_put(&mut self, p: PlaceV, key: V, value: V, k: &Ty, v: &Ty) {
+        let hdr = self.b.load(MType::Ptr, p.addr, 0);
+        let (m, i, has) = self.map_lookup(hdr, key, k, v);
         // insert：键已经在时只换值，位置不变。
         let o = self.own_value(p.own);
-        let Some(value) = value else { return V::z() };
         let val = self.placed(p.own, value, v);
         let old = self.b.blk("replace");
         let new = self.b.blk("add");
@@ -2193,6 +2242,50 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.call_rt("x.rt.map_added", &[hdr, m.size, m.hash], &[]);
         self.b.jump(end, &[]);
         self.b.switch_to(end);
+    }
+
+    fn map_update(&mut self, base: &Expr, k: &Ty, v: &Ty, args: &[Arg], pos: Pos) -> V {
+        let params = [("key".into(), k.clone()), ("start".into(), v.clone()), ("f".into(), Ty::Unit)];
+        let arg = |i| arg_for(args, &params, i).expect("checked update arguments");
+        let mut f = arg(2);
+        while let ExprKind::Paren(x) = &f.kind {
+            f = x;
+        }
+        let ExprKind::Lambda { params, body } = &f.kind else {
+            return self.unsupported(pos, "update needs a lambda", &Ty::Unit);
+        };
+        let at = self.indexes(base);
+        let key = self.expr_to(arg(0), k);
+        let key = self.steady(key, arg(0), k, |me| me.changed_by([arg(1), body]));
+        let start = self.expr_to(arg(1), v);
+        let start = self.steady(start, arg(1), v, |me| me.changed_by([body.as_ref()]));
+        let Some(p) = self.place_at(base, &mut at.clone().into_iter()) else { return V::z() };
+        let hdr = self.b.load(MType::Ptr, p.addr, 0);
+        let (m, i, has) = self.map_lookup(hdr, key, k, v);
+        let input = self.b.slot(8, 8);
+        let default = self.to_mem(start.v, v);
+        self.b.store(default, input, 0);
+        let found = self.b.blk("present");
+        let ready = self.b.blk("update");
+        self.b.brif(has, found, &[], ready, &[]);
+        self.b.switch_to(found);
+        let pair = self.item_at(hdr, i, m.size);
+        let addr = self.b.padd(pair, m.value as i64);
+        self.b.store(addr, input, 0);
+        self.b.jump(ready, &[]);
+        self.b.switch_to(ready);
+        // 未修改接收者时只借用；否则先保留旧值再执行 f。
+        let a = self.b.load(MType::Ptr, input, 0);
+        let old = V { v: self.load_val(a, v), place: true, fresh: false };
+        let old = self.steady(old, base, v, |me| me.changed_by([body.as_ref()]));
+        let result = self.apply(Some((params, body)), &[(v, V::tmp(old.v))], v);
+        let Some(p) = self.place_at(base, &mut at.into_iter()) else { return V::z() };
+        if let Some(a) = self.written_place(base) {
+            let what = place_text(base);
+            self.check_written(key.v, k, arg_of(Some(&a), "Map", 0), &format!("the key put into `{what}`"));
+            self.check_written(result.v, v, arg_of(Some(&a), "Map", 1), &format!("the value put into `{what}`"));
+        }
+        self.map_put(p, key, result, k, v);
         V::z()
     }
 

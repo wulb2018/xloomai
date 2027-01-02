@@ -1336,6 +1336,40 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         if let Some(a) = self.written_place(place) {
             self.check_written(v.v, &pt, Some(&a), &format!("`{}`", crate::limits::place_text(place)));
         }
+        // 求下标时也可能改到右值所在的集合。
+        let mut v = v;
+        let mut target = place;
+        while let ExprKind::Paren(x) = &target.kind {
+            target = x;
+        }
+        let mut part = target;
+        loop {
+            part = match &part.kind {
+                ExprKind::Index { base, args } => {
+                    v = self.steady(v, inner.unwrap_or(value), &pt, |me| me.changed_by(args));
+                    base
+                }
+                ExprKind::Field { base, .. } | ExprKind::Paren(base) => base,
+                _ => break,
+            };
+        }
+        if let ExprKind::Index { base, .. } = &target.kind {
+            if let Ty::Map(k, val) = self.cx.tys.strip(&self.ty_of(base)) {
+                let mut at = self.indexes(target);
+                if let Some(crate::expr::At::Key(key)) = at.pop() {
+                    if let Some(p) = self.place_at(base, &mut at.into_iter()) {
+                        if let Some(a) = self.written_place(base) {
+                            self.check_written(key.v, &k, crate::tools::arg_of(Some(&a), "Map", 0),
+                                &format!("the key put into `{}`", crate::limits::place_text(base)));
+                        }
+                        self.map_put(p, key, v, &k, &val);
+                        return;
+                    }
+                }
+                self.unsupported(place.pos, "assigning to this map", &Ty::Unit);
+                return;
+            }
+        }
         let Some(p) = self.place(place) else {
             self.unsupported(place.pos, "assigning to this kind of place", &Ty::Unit);
             return;
