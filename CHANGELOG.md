@@ -4,6 +4,7 @@
 
 语言和标准库：
 
+- `x explain` 列出诊断码，`x explain 320` 查看英文说明和修改示例，支持 `--json`。
 - 记录字段可以写默认值。用 `Style { width: 2.0, ..old }` 更新一部分字段，用 `const Style { color, .. } = style` 拆开记录。
 - 修复 `set b[0]` 修改 `Bytes` 时漏报 X0712 的问题。左右移位可以连续写，混用其他运算符时，X0301 指出实际相邻的两个符号。
 - `for i, x in xs` 同时取序号和值，`for k, v in m` 遍历映射。范围支持 `reversed()` 和 `step`，`break` 和 `continue` 可以指定外层循环的标签。

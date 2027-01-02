@@ -70,6 +70,8 @@ relight.x:9:1: error X0012: the indentation of line 9 says that the block opened
 | 记录、字段 | record, field | 包、包清单 | package, manifest（`x.pack`） |
 | 约束 | constraint | 会等待的函数 | function that waits |
 
+**`x explain 编号`** 打印这个码的英文说明、错的例子和对的例子。文字在 `docs/errors/`，加新的诊断码时要一起写，否则测试不过。
+
 ## 2　诊断码
 
 阶段：**词**＝词法　**布**＝布局　**语**＝语法分析　**包**＝读取包清单和依赖　**义**＝语义分析（阶段 1 的 M2 实现）　**中**＝中间表示 XIR（`x xir`，不出现在 `x check` 对 X 源码的诊断里）　**降**＝降级（`x lower`，同样不出现在 `x check` 里）

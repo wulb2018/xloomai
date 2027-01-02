@@ -155,6 +155,8 @@ To use the compiled program elsewhere, run `x build hello --out build`. Each str
 write a little → x fmt dir → x check dir → fix what it reports → x test dir → x run dir
 ```
 
+Run `x explain X0320` for an explanation and a worked example, or `x explain` for the full list of codes.
+
 `x fmt` tidies the code and `x check` finds errors. Every error has a line number and a code, and most say how to fix it. If you slip into another language's habits (`let`, `+=`, `print`), it tells you how X writes it. With `--fix`, it corrects the ones that can be corrected automatically:
 
 ```text

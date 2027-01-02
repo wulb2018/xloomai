@@ -97,7 +97,7 @@ main() {
     for name in "$win" "$lin"; do
         mkdir -p "$stage/$name/editors" "$stage/$name/docs" "$stage/$name/skills"
         cp LICENSE "$stage/$name/"
-        cp -r docs/manual "$stage/$name/docs/"
+        cp -r docs/manual docs/errors "$stage/$name/docs/"
         cp -r skills/x-lang "$stage/$name/skills/"
         cp -r spec "$stage/$name/"
         node editors/vscode/pack.js "$(cygpath -m "$stage/$name/editors/x-lang.vsix")"
