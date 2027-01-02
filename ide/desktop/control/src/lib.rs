@@ -46,7 +46,7 @@ impl Client {
 
     pub fn launch(bin: &Path, args: &[String]) -> Result<Self> {
         if !bin.is_absolute() {
-            return Err("宿主目录必须是绝对路径".into());
+            return Err(x_ide_text::t!("宿主目录必须是绝对路径").into());
         }
         let mut cmd = Command::new(bin.join(if cfg!(windows) { "xhost.exe" } else { "xhost" }));
         #[cfg(windows)]
@@ -105,30 +105,30 @@ impl Client {
         };
         let remaining = handshake.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("宿主启动超时".into());
+            return Err(x_ide_text::t!("宿主启动超时").into());
         }
         let limit = if wait { remaining } else { Duration::ZERO };
         let event = match self.output.recv_timeout(limit) {
             Ok(v) => v,
             Err(mpsc::RecvTimeoutError::Timeout) if !wait => return Ok(false),
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("宿主启动超时".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err(x_ide_text::t!("宿主启动超时").into()),
             Err(_) => {
                 // Do not join a stderr reader if a broken child only closed stdout.
                 let last = handshake
                     .errors
                     .recv_timeout(Duration::from_millis(100))
                     .unwrap_or_default();
-                return Err(format!("宿主没有启动。{last}"));
+                return Err(x_ide_text::t!("宿主没有启动。{1}", last));
             }
         };
         match event["event"].as_str() {
             Some("active") => handshake.active = true,
-            Some("fault") => return Err(event["reason"].as_str().unwrap_or("织入失败").into()),
+            Some("fault") => return Err(event["reason"].as_str().unwrap_or(x_ide_text::t!("织入失败")).into()),
             Some("ready") if handshake.active => {
                 self.opening = None;
                 return Ok(true);
             }
-            Some("ready") => return Err("线未激活，请检查依赖和应用数据。".into()),
+            Some("ready") => return Err(x_ide_text::t!("线未激活，请检查依赖和应用数据。").into()),
             _ => {}
         }
         Ok(false)
@@ -136,9 +136,9 @@ impl Client {
 
     fn send(&mut self, op: Value) -> Result<()> {
         if self.opening.is_some() {
-            return Err("宿主尚未就绪".into());
+            return Err(x_ide_text::t!("宿主尚未就绪").into());
         }
-        let pipe = self.child.stdin.as_mut().ok_or("宿主已关闭")?;
+        let pipe = self.child.stdin.as_mut().ok_or(x_ide_text::t!("宿主已关闭"))?;
         // Avoid a pipe write for each quoted fragment in a large control packet.
         let mut packet = serde_json::to_vec(&op).map_err(why)?;
         packet.push(b'\n');
@@ -161,7 +161,7 @@ impl Client {
     }
 
     pub fn replace(&mut self, id: u32, file: &Path) -> Result<()> {
-        let file = file.to_str().ok_or("镜像路径无法转换为文本")?;
+        let file = file.to_str().ok_or(x_ide_text::t!("镜像路径无法转换为文本"))?;
         self.send(json!({"op":"replace","id":id,"images":[file]}))
     }
 
@@ -190,12 +190,12 @@ impl Client {
         if self.request(json!({"op":"save"}))?.is_null() {
             Ok(())
         } else {
-            Err("保存结果未确认".into())
+            Err(x_ide_text::t!("保存结果未确认").into())
         }
     }
 
     fn request(&mut self, mut packet: Value) -> Result<Value> {
-        self.query_id = self.query_id.checked_add(1).ok_or("调用序号已用尽")?;
+        self.query_id = self.query_id.checked_add(1).ok_or(x_ide_text::t!("调用序号已用尽"))?;
         let id = format!("sync-{}", self.query_id);
         packet["id"] = json!(id);
         self.send(packet)?;
@@ -203,19 +203,19 @@ impl Client {
         loop {
             let left = until
                 .checked_duration_since(Instant::now())
-                .ok_or("等待宿主回复超时")?;
+                .ok_or(x_ide_text::t!("等待宿主回复超时"))?;
             let mut r = self.output.recv_timeout(left).map_err(why)?;
             if r["id"] == id {
                 if let Some(e) = r["error"].as_str() {
                     return Err(e.into());
                 }
                 if r.get("error").is_some() {
-                    return Err("宿主回复无效。".into());
+                    return Err(x_ide_text::t!("宿主回复无效。").into());
                 }
                 return r
                     .get_mut("ok")
                     .map(Value::take)
-                    .ok_or_else(|| "宿主没有返回结果。".into());
+                    .ok_or_else(|| x_ide_text::t!("宿主没有返回结果。").into());
             }
             // A progress call or another asynchronous operation can finish
             // during the request. Keep its reply, never replay an older query.

@@ -12,6 +12,17 @@ import zipfile
 
 CLI = {"x", "xhost", "xtest"}
 DESKTOP = CLI | {"xstudio", "x-document", "x-capture", "x-dictate"}
+IMAGES = {
+    f"{prefix}{package}.{unit}.{ext}"
+    for prefix in ("", "en/")
+    for package, units in {
+        "xide": "Studio StudioBuild Settings TimerView Listing Documents Pdf Program",
+        "controller": "Dictate Configuration Editor",
+        "recovery": "Permissions Archive",
+    }.items()
+    for unit in units.split()
+    for ext in ("xs", "tools.json")
+}
 TARGETS = {"windows": "x86_64-pc-windows-msvc", "linux": "x86_64-unknown-linux-gnu"}
 
 
@@ -75,8 +86,8 @@ def inspect(path, root, names, license_text, windows, ide):
             require(name and name not in files, full)
             files.add(name)
             if ide:
-                require(name in names | {"App.cmd", "README.md", "LICENSE"} or
-                        re.fullmatch(r"(?:guide/(?:references/)?[^/]+\.md|licenses/(?:README.md|texts.txt|rust-std.html)|[\w.]+\.(?:xs|tools.json))", name), full)
+                require(name in names | IMAGES | {"App.cmd", "README.md", "LICENSE"} or
+                        re.fullmatch(r"(?:guide/(?:references/)?[^/]+\.md|licenses/(?:README.md|texts.txt|rust-std.html))", name), full)
             data = archive.read(item) if windows else archive.extractfile(item).read()
             if ide and name.endswith((".xs", ".cmd", ".tools.json")):
                 payload[name] = sha(data)
@@ -93,6 +104,8 @@ def inspect(path, root, names, license_text, windows, ide):
     require(programs.keys() == names and len(set(programs.values())) == len(names), root)
     require({"LICENSE", "README.md", "licenses/README.md", "licenses/texts.txt"} <= files, root)
     require(("App.cmd" if ide else "editors/x-lang.vsix") in files, root)
+    if ide:
+        require(IMAGES <= files, sorted(IMAGES - files))
     return dict(size=path.stat().st_size, sha256=sha(path.read_bytes()), programs=programs, payload=payload, files=sorted(files))
 
 

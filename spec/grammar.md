@@ -293,11 +293,13 @@ IfaceMember = FnSig NL | ActSig NL
 
 ```
 Record    = "record" IDENT [ Generics ] [ Version ] Body(RecField)
-RecField  = IDENT ":" Type [ "=" Expr ] NL
+RecField  = [ "private" ] IDENT ":" Type [ "=" Expr ] NL
 Choice    = "choice" IDENT [ Generics ] Body(Variant)
 Variant   = IDENT [ "(" [ Params ] ")" ] NL
 Distinct  = "distinct" IDENT "=" Type NL
 ```
+
+`private` 不是关键字，只在字段名前面有特别的意思。这个字段只有声明它的模块能读、写、填（types.md 1.7）。
 
 选择的各个分支用 `snake_case` 命名，例如 `not_found(path: String)`。区分类型的值写成 `UserId(7)`，取出里面的值写 `id.value`（types.md 1.2）。
 
@@ -474,7 +476,6 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 - `require` 只能写在 `trial` 块里（报 `X0404`）。
 - `expect` 只能写在 `test` 块里（包括其中的 `if`、`for` 等块），写在别处报 `X0027`。条件不成立，这个测试就失败并停止。
 - `<~` 的左边必须是一个位置（变量、字段或下标），否则报 `X0405`。
-
 - `const 类型 { 字段, … } = 值` 把记录拆开，里面的写法和模式相同（6.6），但只能用名字、`_` 和再一层记录，否则报 `X0310`。
 
 ### 6.3　控制流
@@ -583,7 +584,7 @@ Arm      = Pattern [ "if" Expr ] "=>" ( Block | Expr )
 - **调用写参数名：** 参数有两个及以上时，每个参数都必须写名字，否则报 `X0201`。只有一个参数时可以写，也可以不写。调用方法时，`.` 前面的接收者不算参数。
 - **`pay` 必须带 `within`**，漏写报 `X0420`。预算之间用逗号隔开；逗号后面是 `名字:`、关括号或换行时，预算到此为止，这个逗号属于外面的参数表、列表或记录，例如 `f(a: pay g() within 1s, b: 2)`。
 - **`wait 膜.字段 != 旧值`** 等膜的字段变化，值是新读到的（types.md 9.3）。单独写一行也可以。`wait 100ms` 没有结果，只能单独写一行，用在表达式里报 `X0033`。
-- **`名字[...]` 的含义由语义分析决定：** 方括号既可能是下标（`items[0]`），也可能是类型参数（`narrow[U8](x)`）。
+- **`名字[...]` 的含义由语义分析决定：** 方括号既可能是列表或映射的下标（`items[0]`、`ages["ann"]`），也可能是类型参数（`narrow[U8](x)`）。
 - 末尾的 `..旧的`：没写出来的字段和 `旧的` 一样。
 - **记录字面量与块的区分：** 一个路径的最后一段是 `UpperCamel`，并且紧跟 `{`，就是记录字面量（`CounterState { value: 0 }`）。由于值的名字必须是 `snake_case`，`if ready {` 里的 `{` 不会被误认为记录字面量。记录字面量的大括号里可以换行。
 - **lambda** 的主体只能是一个表达式。

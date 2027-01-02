@@ -93,6 +93,8 @@ Claude 的 `claude-opus-5-6` 要求账号允许保留 30 天数据；不允许�
 
 ## 开发
 
+桌面版的文字在中文源码里改，英文译文填入 `ide/text/en.json`。在仓库根目录运行 `python tools/ide_text.py make` 和 `python tools/ide_text.py check`，提交生成的英文页面，英文 X 源码留在 `target/ide-en/`。`ide/desktop/pack.cmd` 会生成两套镜像。
+
 `ide/` 单独成一个 cargo 工作区，有自己的 `Cargo.lock`：依赖多，不拖慢仓库的全量测试。改了 `ide/`，或者改了 `x build --json`、`xhost --control`，要在这里另外运行测试。
 
 ```sh

@@ -135,7 +135,7 @@ fn check_name(name: &str) -> io::Result<()> {
 pub fn observe(path: &str, allow_vacant: bool) -> Result<String, String> {
     inspect(path, false, allow_vacant)
         .map(|v| v.0)
-        .map_err(|_| "无法取得本机文件身份。".into())
+        .map_err(|_| x_ide_text::t!("无法取得本机文件身份。").into())
 }
 
 impl Evidence {
@@ -149,7 +149,7 @@ impl Evidence {
                 }
                 Ok(guard)
             }
-            _ => Err("文件已变化或无法锁定，请重新申请。".into()),
+            _ => Err(x_ide_text::t!("文件已变化或无法锁定，请重新申请。").into()),
         }
     }
 }
@@ -160,7 +160,7 @@ impl Pinned {
     pub fn verify(&self) -> Result<(), String> {
         if let Some(review) = self.change.as_ref() {
             if observe(&review.path, true)? != review.stamp {
-                return Err("文件已变化，请重新申请。".into());
+                return Err(x_ide_text::t!("文件已变化，请重新申请。").into());
             }
         }
         Ok(())

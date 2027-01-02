@@ -9,6 +9,7 @@ name = "x-capture"
 path = "src/main.rs"
 
 [dependencies]
+x_ide_text = { path = "../../text" }
 x_mic = { path = "../../../runtime/mic" }
 
 [target.'cfg(windows)'.dependencies]

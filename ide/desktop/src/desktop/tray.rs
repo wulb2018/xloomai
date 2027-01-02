@@ -18,7 +18,7 @@ pub(super) fn install(plan: Plan, menu: Value) -> Value {
     if SHELL.with(|shell| shell.install(plan)) {
         json!({"event":"windowMenu","items":menu})
     } else {
-        json!({"event":"error","text":"无法安装窗口方案，请重新启动。"})
+        json!({"event":"error","text":x_ide_text::t!("无法安装窗口方案，请重新启动。")})
     }
 }
 

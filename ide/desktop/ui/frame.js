@@ -50,7 +50,7 @@
   }
   addEventListener('error', e=>{
     const file=(e.filename || '').split('/').pop();
-    if(e.message)tell(errors, e.message+(file ? '（'+file+':'+e.lineno+'）' : ''));
+    if(e.message)tell(errors, e.message+(file ? '('+file+':'+e.lineno+')' : ''));
     else if(e.target && e.target!==window)tell(errors, `读不到 ${e.target.src || e.target.href || '一个文件'}`);
   }, true);
   addEventListener('unhandledrejection', e=>tell(errors, (e.reason && e.reason.message) || e.reason));

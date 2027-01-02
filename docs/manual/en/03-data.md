@@ -60,6 +60,31 @@ fn label() -> String {
 - Unpack with `const` in a function body. You can nest records and ignore a field with `_`. Use `match` to test for a specific value.
 - `json.decode` and `json.decode_strict` use defaults for missing fields. An explicit `null` is a value and must fit the field type. Agents passing a record to a tool still need to supply fields with defaults.
 
+### Private fields and sorting
+
+```x
+record Account {
+    name: String
+    private balance: I64 = 0
+}
+
+choice Level {
+    low
+    middle
+    high
+}
+
+fn levels() -> List[Level] {
+    return Level.all().reversed().sorted()
+}
+```
+
+Only the declaring module can read or write a `private` field. Other modules must obtain the record from a function. They cannot construct or update it with `..old`, but can use `Account { name, .. }` to read public fields. `private: Bool` simply names a field `private`. Interpolation still prints all fields. Treat privacy as protection against accidental changes. These records cannot be used with JSON, tool parameters or results, or remote interfaces.
+
+`Level.all()` returns a fresh list in declaration order. This works only for choices without type parameters or case data. A case named `all` takes precedence.
+
+If every part supports ordering, records compare fields in declaration order. Choices compare case positions first, then data. Lists and byte strings compare from the start. A shorter prefix comes first. `false` precedes `true` and `none` precedes `some`. Inside a composite value, NaNs sort last and tie with each other. Use `a.compare(b) < 0` for big integers and decimals.
+
 ## Choices: one of several cases
 
 ```x
@@ -219,7 +244,7 @@ for name in stock.keys() {
 log("\{pears}")
 ```
 
-There is no `stock["pear"]`, because the name might not be there. `keys()` returns names in the order they were added.
+`stock["pear"]` returns the count directly. A missing key stops the strand. `keys()` returns names in the order they were added.
 
 To get both the name and the value, use two names. The loop visits the original entries in insertion order, even if the body changes the map. `map_values` replaces each value.
 

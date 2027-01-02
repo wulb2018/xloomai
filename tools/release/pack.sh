@@ -34,6 +34,7 @@ build_windows() {
 }
 
 build_desktop() {
+    python -X utf8 tools/ide_text.py make
     local target=x86_64-pc-windows-msvc desktop=ide/target/desktop
     local name=x-$version-windows-x64 dest=ide/dist/X-Desktop
     # Keep host proc macros dynamic. pack.cmd expects flat release paths,

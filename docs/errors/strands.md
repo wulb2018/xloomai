@@ -186,7 +186,7 @@ strand Demo @1 {
 
 ## X0409  Tool value cannot travel as JSON
 
-A tool needs an unambiguous JSON representation. Nested optional values can both encode as null, so use a single optional layer.
+A tool needs an unambiguous JSON representation. Nested optional values can both encode as null, so use a single optional layer. Expose a public representation instead of passing a record with private fields, even inside a list.
 
 ```x error X0409
 /// Example.

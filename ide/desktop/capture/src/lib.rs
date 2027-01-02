@@ -130,7 +130,7 @@ impl Clip {
     /// Synthesize mono PCM without opening an input device.
     pub fn silence(millis: u64) -> Result<Self, String> {
         if !(1..=MAX_SECONDS * 1_000).contains(&millis) {
-            return Err("静音时长无效。".into());
+            return Err(x_ide_text::t!("静音时长无效。").into());
         }
         Ok(Self {
             samples: vec![0; (millis * RATE as u64 / 1_000) as usize],
@@ -151,13 +151,13 @@ impl Clip {
     /// A caller cannot observe partially scaled samples or a wrapped value.
     pub fn amplified(mut self, gain: u8) -> Result<Self, String> {
         if !(1..=8).contains(&gain) {
-            return Err("录音增益超出范围。".into());
+            return Err(x_ide_text::t!("录音增益超出范围。").into());
         }
         if gain != 1 {
             for sample in &mut self.samples {
                 *sample = sample
                     .checked_mul(i16::from(gain))
-                    .ok_or("录音增益会导致削波。")?;
+                    .ok_or(x_ide_text::t!("录音增益会导致削波。"))?;
             }
         }
         Ok(self)

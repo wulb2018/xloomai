@@ -205,6 +205,24 @@ for i in (0..10).reversed() step 2 {
 
 第二段打印 9、7、5、3、1。先倒过来，再隔两个数取一次。步长必须大于 0，和范围两头用同一种整数类型。
 
+### 就地改表里的一项
+
+```x 语句
+var lists: Map[String, List[I64]] = Map.new()
+const name = "a"
+if not lists.contains(name) {
+    set lists[name] = []
+}
+lists[name].push(3)
+log("\{lists[name]}")
+
+var counts: Map[String, I64] = Map.new()
+counts.update(key: name, start: 0, f: |n| n + 1)
+log("\{counts[name]}")
+```
+
+`set m[k] = v` 新增或替换一项。读 `m[k]` 时键必须存在，不确定就用 `m.get(k)`。`lists[name].push(3)` 直接修改已有的列表，嵌套赋值时只有最后一层的键可以是新的。`update` 把旧值交给函数，键不在时用 `start` 计算。
+
 ## 函数
 
 能递归多深取决于每次调用占用的栈空间，每个线程默认有 16 MiB。遇到 `stack overflow` 时，可以在 `x run` 的 `--` 前加 `--stack 64m`，把每个线程的栈调到 64 MiB。

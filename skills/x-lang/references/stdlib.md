@@ -66,6 +66,8 @@
 | `keys()`、`values()` | `List[K]`、`List[V]`，按插入的顺序 |
 | `entries()` | 遍历键和值：`for e in m.entries() {`，用 `e.key`、`e.value` |
 | `map_values(f)` | `Map[K, U]`，键不变，值换成 `f` 的结果 |
+| `m[k]`、`set m[k] = v` | 读不到就断线；写整项会新增。`m[k].push(x)` 就地改已有项 |
+| `update(key: k, start: 0, f: \|n\| n + 1)` [改] | 有值时给旧值加一，没有时给 0 加一 |
 | `insert(key: K, value: V)` [改] | 新增或换掉 |
 | `remove(key: K)` [改] | `Option[V]` |
 | `clear()` [改] | 清空 |
@@ -373,8 +375,7 @@ fn count_words(input: String) -> Map[String, I64] {
         if word.is_empty() {
             continue
         }
-        const seen = counts.get(word).unwrap_or(0)
-        counts.insert(key: word, value: seen + 1)
+        counts.update(key: word, start: 0, f: |n| n + 1)
     }
     return counts
 }

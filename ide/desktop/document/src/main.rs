@@ -21,17 +21,17 @@ fn decode(request: Request) -> Result<Value, String> {
         || request.first > request.last
         || request.last > 1_000_000
     {
-        return Err("无效的 PDF 或页码".into());
+        return Err(x_ide_text::t!("无效的 PDF 或页码").into());
     }
     // The Windows filter and renderer reopen the path for individual pages.
     // Pin ordinary parents and exclude concurrent replacement or writing.
     let _pin = x_document::pin_for_read(&request.path)
-        .map_err(|_| "无法锁定 PDF，请确认目录和文件没有链接，文件未被写入。")?;
+        .map_err(|_| x_ide_text::t!("无法锁定 PDF，请确认目录和文件没有链接，文件未被写入。"))?;
     let first = request.first;
     if request.picture {
         let count = x_pdf::pages(path)?;
         if first > count || request.last - first >= 5 {
-            return Err("页码越界".into());
+            return Err(x_ide_text::t!("页码越界").into());
         }
         let mut images = Vec::new();
         let mut bytes = 0;
@@ -39,7 +39,7 @@ fn decode(request: Request) -> Result<Value, String> {
             let data = x_pdf::draw(path, page, 1000)?;
             bytes += data.len();
             if bytes > 600000 {
-                return Err("图片过大，请缩小页码范围。".into());
+                return Err(x_ide_text::t!("图片过大，请缩小页码范围。").into());
             }
             images.push(BASE64_STANDARD.encode(data));
         }
@@ -47,7 +47,7 @@ fn decode(request: Request) -> Result<Value, String> {
     }
     let pages = x_pdf::text(path)?;
     if first as usize > pages.len() {
-        return Err("页码越界".into());
+        return Err(x_ide_text::t!("页码越界").into());
     }
     let mut selected = Vec::new();
     let mut available = 30000;
@@ -79,7 +79,18 @@ fn worker() -> io::Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
-    if !std::env::args_os().skip(1).eq(["--pdf-decode"]) || worker().is_err() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--pdf-decode")) {
+        return std::process::ExitCode::FAILURE;
+    }
+    let lang = match args.next() {
+        None => x_ide_text::system(),
+        Some(arg) if arg == "zh-CN" => x_ide_text::Lang::Zh,
+        Some(arg) if arg == "en" => x_ide_text::Lang::En,
+        _ => return std::process::ExitCode::FAILURE,
+    };
+    x_ide_text::set(lang);
+    if args.next().is_some() || worker().is_err() {
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS

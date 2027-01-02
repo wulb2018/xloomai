@@ -178,6 +178,8 @@ fn snake(n: &str) -> String {
 /// 类型 `t` 上没有的方法或字段 `n`。`call` 是不是写了括号。
 ///
 /// `replace` 是新的方法名；写成字段的（`xs.length`）由调用的地方补上括号。
+pub(crate) const MAP_VALUE: &str = "`m[k]` gives the value itself; use `m.get(k)` when the key may be missing";
+
 pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
     let names = builtin::names(t);
     let to = |m: &str| {
@@ -247,7 +249,7 @@ pub(crate) fn member(t: &Ty, n: &str, call: bool) -> Option<Habit> {
             "items" | "iteritems" | "entry_set" | "pairs" => to("entries"),
             "each" | "for_each" => say("write `for e in m.entries() {` and use `e.key` and `e.value`"),
             "transform_values" | "map" => to("map_values"),
-            "entry" | "update" | "merge" | "compute_if_absent" | "and_modify" => say("take it first, then put it back: `m.insert(key: k, value: m.get(k).unwrap_or(0) + 1)`"),
+            "entry" | "merge" | "compute_if_absent" | "and_modify" => say("write `m.update(key: k, start: 0, f: |n| n + 1)`"),
             "key_set" => to("keys"),
             "empty" => to("is_empty"),
             _ => None,

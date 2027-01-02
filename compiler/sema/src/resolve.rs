@@ -1421,6 +1421,7 @@ impl<'w> Cx<'w> {
                 );
                 Ref::Error
             }
+            None if d.kind == DefKind::Choice && name.name == "all" => Ref::Value,
             None => {
                 let what = if d.kind == DefKind::Choice { "case or function" } else { "function" };
                 let mut cands: Vec<String> = Vec::new();

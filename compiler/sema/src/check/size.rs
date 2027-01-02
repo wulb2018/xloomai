@@ -159,6 +159,10 @@ fn too_long(what: &str) -> String {
 }
 
 impl<'c, 'w> Fx<'c, 'w> {
+    pub(super) fn oversized_type(&self, t: &Ty) -> bool {
+        self.span(t).too_long()
+    }
+
     fn span(&self, t: &Ty) -> Span {
         self.span_with(&HashMap::new(), t)
     }

@@ -9,15 +9,15 @@
       ],
       "ide/desktop/build.rs": [
         12,
-        48,
-        49,
-        50,
-        76,
-        78
+        55,
+        56,
+        57,
+        83,
+        85
       ],
       "ide/desktop/pack.cmd": [
-        21,
-        23
+        19,
+        21
       ],
       "ide/desktop/src/bridge/permissions/connector/local.rs": [
         175
@@ -107,21 +107,21 @@
         24,
         29,
         30,
-        43,
         44,
-        50,
-        59,
-        75,
-        91,
-        103,
+        45,
+        51,
+        60,
+        76,
+        92,
         104,
         105,
-        112
+        106,
+        113
       ]
     },
     "embedded": {
       "ide/desktop/build.rs": [
-        37
+        44
       ],
       "ide/desktop/src/desktop.rs": [
         331,
@@ -187,6 +187,9 @@
       "ide/src/win/pages.rs": [
         765,
         767
+      ],
+      "ide/text/src/lib.rs": [
+        53
       ]
     },
     "environment": {
@@ -195,16 +198,18 @@
         32
       ],
       "ide/desktop/build.rs": [
-        42,
-        51,
-        76
+        13,
+        15,
+        58,
+        83
       ],
       "ide/desktop/bundle/src/bin/x-install.rs": [
         141,
         146,
         147,
         148,
-        154
+        154,
+        316
       ],
       "ide/desktop/bundle/src/lib.rs": [
         17
@@ -214,13 +219,13 @@
         248
       ],
       "ide/desktop/src/bridge.rs": [
-        626
+        633
       ],
       "ide/desktop/src/desktop.rs": [
         49
       ],
       "ide/desktop/src/handoff.rs": [
-        393
+        386
       ],
       "ide/desktop/src/io.rs": [
         223,
@@ -275,17 +280,20 @@
       "ide/src/win/shell.rs": [
         127
       ],
+      "ide/text/src/lib.rs": [
+        34
+      ],
       "ide/x/start.ps1": [
         7
       ],
       "tools/release/pack.sh": [
         22,
-        75
+        76
       ]
     },
     "fixed_path_candidate": {
       "ide/desktop/src/handoff.rs": [
-        393
+        386
       ],
       "ide/dist.sh": [
         1
@@ -335,7 +343,7 @@
       ],
       "tools/release/pack.sh": [
         1,
-        60
+        61
       ]
     },
     "native_load": {
@@ -442,8 +450,11 @@
       "ide/src/win/shell.rs": [
         236
       ],
+      "ide/text/src/lib.rs": [
+        24
+      ],
       "ide/x/agent.x": [
-        959
+        962
       ],
       "tools/release/docs.js": [
         22
@@ -455,14 +466,14 @@
     },
     "tool_lookup": {
       "ide/desktop/build.rs": [
-        37
+        44
       ],
       "ide/desktop/bundle/src/bin/x-install.rs": [
         134,
         135,
         184,
-        349,
-        523
+        379,
+        551
       ],
       "ide/desktop/bundle/src/main.rs": [
         119
@@ -475,7 +486,7 @@
       ],
       "ide/desktop/src/bridge.rs": [
         41,
-        615
+        622
       ],
       "ide/desktop/src/desktop.rs": [
         258,
@@ -496,23 +507,24 @@
       ],
       "ide/desktop/src/handoff.rs": [
         212,
-        313,
-        321,
-        322,
-        330,
-        377,
-        392,
-        427
+        306,
+        314,
+        315,
+        323,
+        370,
+        385,
+        420
       ],
       "ide/desktop/src/io.rs": [
         220
       ],
       "ide/desktop/src/language.rs": [
-        166,
-        168
+        102,
+        176,
+        178
       ],
       "ide/desktop/src/main.rs": [
-        35
+        44
       ],
       "ide/desktop/src/place.rs": [
         50,
@@ -766,6 +778,12 @@
           ],
           "path": "../../runtime/files"
         },
+        "x_ide_text": {
+          "locked": [
+            "0.1.0"
+          ],
+          "path": "../text"
+        },
         "x_keys": {
           "locked": [
             "0.1.0-beta.1"
@@ -822,15 +840,17 @@
     ".html": 8,
     ".ico": 2,
     ".js": 19,
-    ".lock": 8,
+    ".json": 1,
+    ".lock": 9,
     ".manifest": 1,
     ".md": 11,
     ".pack": 5,
     ".ps1": 2,
-    ".rs": 83,
+    ".py": 1,
+    ".rs": 84,
     ".sh": 4,
     ".svg": 2,
-    ".toml": 8,
+    ".toml": 9,
     ".x": 35,
     ".xaml": 1
   },
@@ -843,7 +863,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "65a09ecd539dd94f979280e736b3feb71f7005f15daa9736f1114c6f9e1b961f",
+  "inputs_sha256": "d9c4c3ecd1b39c839360d3276c16152755ed1344132b758fc121fff2525130e4",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

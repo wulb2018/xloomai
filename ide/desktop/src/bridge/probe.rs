@@ -22,17 +22,17 @@ impl Session {
         let ticket = request["ticket"]
             .as_u64()
             .filter(|t| (1..=9007199254740991).contains(t))
-            .ok_or("模型测试编号无效。")?;
+            .ok_or(x_ide_text::t!("模型测试编号无效。"))?;
         let (guard, unchanged) = self.document.lock()?;
         if !unchanged || request["revision"].as_i64() != Some(self.revision) {
-            return Err("模型设置已更改，请重新打开 IDE。".into());
+            return Err(x_ide_text::t!("模型设置已更改，请重新打开 IDE。").into());
         }
         let serial = self
             .profiles
             .profile("begin_probe", json!({"expected":self.revision}))?
             .as_i64()
             .filter(|s| *s > 0)
-            .ok_or("无法启动模型测试。")?;
+            .ok_or(x_ide_text::t!("无法启动模型测试。"))?;
         drop(guard);
         let (cancel, cancelled) = oneshot::channel();
         let (send, result) = mpsc::channel();
@@ -74,7 +74,7 @@ impl Session {
         let result = match p.result.try_recv() {
             Ok(v) => v,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => json!({"error":"模型测试已停止。"}),
+            Err(_) => json!({"error":x_ide_text::t!("模型测试已停止。")}),
         };
         let p = self.probe.take().unwrap();
         let result = self
@@ -94,7 +94,7 @@ impl Session {
             }),
         )?;
         if !deliver || allowed != true {
-            return Err("模型设置已更改，本次测试结果已丢弃。请重新打开 IDE。".into());
+            return Err(x_ide_text::t!("模型设置已更改，本次测试结果已丢弃。请重新打开 IDE。").into());
         }
         Ok(())
     }

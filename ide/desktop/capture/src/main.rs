@@ -4,6 +4,7 @@ mod windows;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    x_ide_text::set(x_ide_text::system());
     use std::{
         io::{self, Read},
         process::ExitCode,
@@ -40,6 +41,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() -> std::process::ExitCode {
+    x_ide_text::set(x_ide_text::system());
     // Other platforms can bind an approved pcm::Port to serve().
     std::process::ExitCode::FAILURE
 }

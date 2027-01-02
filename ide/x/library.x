@@ -691,5 +691,6 @@ record Edition {
 fn shelf_folder(desk: String) -> String {
     const parts = text.replace(s: desk, old: "/", new: "\\").split("\\")
     const above = text.join(parts: parts.take(parts.len() - 1), sep: "\\")
-    return "\{above}\\软件\\"
+    // “软件”是宿主实际使用的目录名，不翻。
+    return "\{above}\\\u{8f6f}\u{4ef6}\\"
 }

@@ -124,7 +124,7 @@ test "出错的情况" {
 | `if let`、`while let` | 对 `Option` 写 `if const x = value {` 或 `while const x = xs.pop() {`，块里用只读的 `x` |
 | `if a { return 1 }` 写一行 | 一行只写一件事，大括号里必须换行 |
 | `s`（换行）`.trim()` | 不能在 `.` 前换行。拆成几个 `const`，或写在一行里 |
-| `map[k]` | 遍历用 `for k, v in m`，取单个值用 `m.get(k)`，得到 `Option` |
+| 用 `m[k].unwrap_or(0)` 处理缺少的键 | `m[k]` 直接取值，键不在会断线。写 `m.get(k).unwrap_or(0)` |
 | `null`、`undefined` | `Option[T]`：`some(x)`、`none` |
 | `throw`、`try/catch` | `Result[T, E]`：`ok(x)`、`err(e)`，用 `?` 往外传 |
 | 元组 `(a, b)` | 没有。定义一个 `record` |
@@ -191,6 +191,7 @@ log(poem)
 - 转义有 `\n \t \r \0 \\ \" \'`、`\u{1F600}` 和插值 `\{...}`。普通的大括号不用转义，所以 JSON 文本里只要转义引号。
 - 循环里接长文字写 `set out = "\{out}\{line}\n"`，把自己写在最前面，几万行也不慢。写成 `"\{line}\{out}"` 每次都要整段复制。
 - 列表、映射、记录都是值：`const a = xs` 以后改 `xs`，`a` 不变；传给函数的、`for` 正在遍历的也一样，不用先复制。
+- `set m[k] = v` 新增或替换，已有项可直接 `m[k].push(x)`。计数用 `m.update(key: k, start: 0, f: |n| n + 1)`。会等待的 `var` 方法不能直接改线字段集合中的项，先等再改。
 - `for i, x in xs` 从 0 编号，`for k, v in m` 按插入顺序遍历原表。不需要的名字写 `_`。`(0..10).reversed() step 2` 依次取 9、7、5、3、1，步长必须为正。`outer: for` 和 `outer: while` 里可以 `break outer` 或 `continue outer`。`xs[i]` 越界会让程序停下，拿不准用 `xs.get(i)`。
 - `String.len()` 是**字节数**，一个汉字 3 个字节；要字符数用 `s.chars().len()`。
 
@@ -261,6 +262,8 @@ fn demo() -> String {
 }
 ```
 
+- `private balance: I64` 只允许声明记录的模块读写和构造。外面用函数拿值，用 `Account { name, .. }` 取公开字段。插值仍会显示，不保密。这种记录没有 `Json`，不用作工具参数、结果或远程接口数据。
+- `Color.all()` 按声明次序列出无泛型、各分支都不带数据的选择，分支名 `all` 优先。每一部分都有 `Order` 时，记录逐字段比，选择先比分支，再比内容。列表和字节串逐项比。`false < true`，`none` 在前，复合值中的 NaN 在后。`BigInt`、`Decimal` 用 `a.compare(b) < 0`。
 - `record R` 中写 `n: I64 = 1` 后，`R {}` 可以省略 `n`。没有默认值的字段仍要写全，包括 `Option`。泛型参数参与字段类型时，默认值限 `none`、`[]`、`Map.new()`。
 - `Style { width: 2.0, ..old }` 先取同类型旧值，再按声明次序算明写的字段，其余沿用旧值。函数体内用 `const Style { color, width: w, .. } = style` 拆开。可能匹配失败时用 `match`。
 - `json.decode`、`json.decode_strict` 在字段缺失时用默认值，显式 `null` 不算缺失。智能体传给工具的记录仍要写出有默认值的字段。

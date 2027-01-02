@@ -18,6 +18,7 @@ PATTERNS = {
 }
 INPUTS = ["ide/src", "ide/build.rs", "ide/Cargo.toml", "ide/Cargo.lock", "ide/dist.sh",
           "ide/x", "ide/controller", "ide/recovery", "ide/assets", "ide/desktop",
+          "ide/text", "tools/ide_text.py",
           "tools/release/pack.sh", "tools/release/linux.sh",
           "tools/release/licenses.sh", "tools/release/docs.js"]
 files = subprocess.check_output(["git", "ls-files", "-z", "--", *INPUTS], cwd=ROOT).decode().split("\0")

@@ -79,7 +79,7 @@ impl Handoff {
         let worker = thread::spawn(move || {
             let _ = tx.send(match order {
                 Ok(order) => run(place::here(), &order, placed),
-                Err(_) => (Err("交付参数无效。".into()), placed),
+                Err(_) => (Err(x_ide_text::t!("交付参数无效。").into()), placed),
             });
         });
         self.work = Some((rx, worker, action));
@@ -91,7 +91,7 @@ impl Handoff {
         let (result, placed) = match rx.try_recv() {
             Ok(outcome) => outcome,
             Err(TryRecvError::Empty) => return None,
-            Err(_) => (Err("交付中断，请核对软件文件。".into()), None),
+            Err(_) => (Err(x_ide_text::t!("交付中断，请核对软件文件。").into()), None),
         };
         self.work = None;
         self.placed = placed;
@@ -123,7 +123,7 @@ impl Handoff {
     pub fn cancel(&mut self) -> Result<()> {
         match self.placed.take() {
             Some(done) => {
-                restore(&done).map_err(|e| format!("换不回 {}：{e}", done.target.display()))
+                restore(&done).map_err(|e| x_ide_text::t!("换不回 {1}：{2}", done.target.display(), e))
             }
             None => Ok(()),
         }
@@ -157,18 +157,18 @@ fn run(place: &Place, order: &Order, placed: Option<Placed>) -> Outcome {
         (Action::Undo, Some(done)) if done.app == order.app => (
             restore(&done)
                 .map(|()| done.source.display().to_string())
-                .map_err(|e| format!("换不回 {}：{e}", done.target.display())),
+                .map_err(|e| x_ide_text::t!("换不回 {1}：{2}", done.target.display(), e)),
             None,
         ),
         (Action::Open, placed) => (reopen(place, &order.app), placed),
         (Action::Reveal, placed) => (reveal(place, &order.app), placed),
-        (_, placed) => (Err("没有与此请求对应的成品。".into()), placed),
+        (_, placed) => (Err(x_ide_text::t!("没有与此请求对应的成品。").into()), placed),
     }
 }
 
 /// The exact export of this project on this desk, not a path from a page.
 fn product(place: &Place, order: &Order) -> Result<PathBuf> {
-    const WRONG: &str = "成品与当前项目不符。";
+    let wrong: &str = x_ide_text::t!("成品与当前项目不符。");
     let parts: Vec<_> = Path::new(&order.file)
         .components()
         .map(|c| match c {
@@ -176,27 +176,27 @@ fn product(place: &Place, order: &Order) -> Result<PathBuf> {
             _ => None,
         })
         .collect::<Option<_>>()
-        .ok_or(WRONG)?;
+        .ok_or(wrong)?;
     let ["exports", app, edition, name] = parts[..] else {
-        return Err(WRONG.into());
+        return Err(wrong.into());
     };
     if app != order.app
         || !place::label(app)
         || edition.parse::<u64>().map_or(true, |n| n == 0)
         || !name.to_lowercase().ends_with(".exe")
     {
-        return Err(WRONG.into());
+        return Err(wrong.into());
     }
     let desk = place.desk.canonicalize().map_err(|e| e.to_string())?;
     let file = place.desk.join(&order.file);
     if file
         .canonicalize()
-        .map_err(|e| format!("找不到成品：{e}"))?
+        .map_err(|e| x_ide_text::t!("找不到成品：{1}", e))?
         != desk.join("exports").join(app).join(edition).join(name)
         || !file.is_file()
         || !ours(&file, app, &place.desk)
     {
-        return Err(WRONG.into());
+        return Err(wrong.into());
     }
     Ok(file)
 }
@@ -211,27 +211,24 @@ fn put(place: &Place, order: &Order) -> Result<Placed> {
     let target = if order.here {
         let exe = env::current_exe().map_err(|e| e.to_string())?;
         if place.app.as_ref() != Some(&order.app) || !crate::package::embedded(&exe) {
-            return Err("这个窗口运行的不是该软件，不能原地换新。".into());
+            return Err(x_ide_text::t!("这个窗口运行的不是该软件，不能原地换新。").into());
         }
         exe
     } else {
         let shelf = place.shelf();
-        fs::create_dir_all(&shelf).map_err(|e| format!("建不了 {}：{e}", shelf.display()))?;
+        fs::create_dir_all(&shelf).map_err(|e| x_ide_text::t!("建不了 {1}：{2}", shelf.display(), e))?;
         let target = shelf.join(source.file_name().unwrap());
         if target.exists() && !ours(&target, &order.app, &place.desk) {
-            return Err(format!(
-                "{} 已经是另一个软件。请在 ui/app.json 里换一个 title，重新试运行后再交付。",
-                target.display()
-            ));
+            return Err(x_ide_text::t!("{1} 已经是另一个软件。请在 ui/app.json 里换一个 title，重新试运行后再交付。", target.display()));
         }
         target
     };
-    let failed = |e: io::Error| format!("写不了 {}：{e}", target.display());
+    let failed = |e: io::Error| x_ide_text::t!("写不了 {1}：{2}", target.display(), e);
     let old = if target.exists() {
         let aside = (1..1000)
             .map(|n| target.with_extension(format!("{n}.old")))
             .find(|p| !p.exists())
-            .ok_or("换下来的旧文件太多，请先清理软件所在的文件夹。")?;
+            .ok_or(x_ide_text::t!("换下来的旧文件太多，请先清理软件所在的文件夹。"))?;
         // A running program cannot be overwritten, but it can be renamed.
         fs::rename(&target, &aside).map_err(failed)?;
         Some(aside)
@@ -241,11 +238,7 @@ fn put(place: &Place, order: &Order) -> Result<Placed> {
     if let Err(e) = bring(&source, &target) {
         if let Some(old) = &old {
             fs::rename(old, &target).map_err(|back| {
-                format!(
-                    "写不了 {}：{e}。旧软件暂时叫 {}，也没能改回来：{back}",
-                    target.display(),
-                    old.display()
-                )
+                x_ide_text::t!("写不了 {1}：{2}。旧软件暂时叫 {3}，也没能改回来：{4}", target.display(), e, old.display(), back)
             })?;
         }
         return Err(failed(e));
@@ -314,7 +307,7 @@ fn open(place: &Place, done: &Placed, limit: Duration) -> Result<()> {
     }
     match back {
         Ok(()) => Err(why),
-        Err(e) => Err(format!("{why}\n也没能换回原来的文件：{e}")),
+        Err(e) => Err(x_ide_text::t!("{1}\n也没能换回原来的文件：{2}", why, e)),
     }
 }
 
@@ -331,7 +324,7 @@ fn start(exe: &Path, limit: Duration) -> Result<()> {
         .arg(TAKE_OVER)
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("打不开 {}：{e}", exe.display()))?;
+        .map_err(|e| x_ide_text::t!("打不开 {1}：{2}", exe.display(), e))?;
     // This window is in front now. Let the new one take that place.
     // SAFETY: only passes the id of the child started above.
     unsafe { AllowSetForegroundWindow(child.id()) };
@@ -344,12 +337,12 @@ fn start(exe: &Path, limit: Duration) -> Result<()> {
     });
     let why = match rx.recv_timeout(limit) {
         Ok(line) if line.trim() == OPENED => return Ok(()),
-        Ok(line) if line.trim().is_empty() => "程序自己退出了，没有说明原因。".into(),
+        Ok(line) if line.trim().is_empty() => x_ide_text::t!("程序自己退出了，没有说明原因。").into(),
         Ok(line) => line.trim().to_owned(),
         Err(RecvTimeoutError::Timeout) => {
-            format!("等了 {} 秒还没有打开。", limit.as_secs())
+            x_ide_text::t!("等了 {1} 秒还没有打开。", limit.as_secs())
         }
-        Err(_) => "没有收到它的回报。".into(),
+        Err(_) => x_ide_text::t!("没有收到它的回报。").into(),
     };
     let _ = child.kill();
     let _ = child.wait();
@@ -373,11 +366,11 @@ fn shelved<'a>(place: &'a Place, app: &'a str) -> impl Iterator<Item = PathBuf> 
 fn reopen(place: &Place, app: &str) -> Result<String> {
     let exe = shelved(place, app)
         .next()
-        .ok_or("还没有交付过这个应用，或者软件已经被移走。")?;
+        .ok_or(x_ide_text::t!("还没有交付过这个应用，或者软件已经被移走。"))?;
     let child = command(&exe)
         .stdout(Stdio::null())
         .spawn()
-        .map_err(|e| format!("打不开 {}：{e}", exe.display()))?;
+        .map_err(|e| x_ide_text::t!("打不开 {1}：{2}", exe.display(), e))?;
     // SAFETY: only passes the id of the child started above.
     unsafe { AllowSetForegroundWindow(child.id()) };
     Ok(exe.display().to_string())
@@ -386,7 +379,7 @@ fn reopen(place: &Place, app: &str) -> Result<String> {
 fn reveal(place: &Place, app: &str) -> Result<String> {
     let shelf = place.shelf();
     if !shelf.is_dir() {
-        return Err("还没有交付过软件。".into());
+        return Err(x_ide_text::t!("还没有交付过软件。").into());
     }
     let shown = shelved(place, app).next();
     let mut cmd = Command::new(
@@ -400,7 +393,7 @@ fn reveal(place: &Place, app: &str) -> Result<String> {
     };
     if !hidden() {
         cmd.spawn()
-            .map_err(|e| format!("打不开 {}：{e}", shelf.display()))?;
+            .map_err(|e| x_ide_text::t!("打不开 {1}：{2}", shelf.display(), e))?;
     }
     Ok(shown.unwrap_or(shelf).display().to_string())
 }

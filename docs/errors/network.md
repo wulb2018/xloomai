@@ -261,7 +261,7 @@ interface Counter @1 remote {
 
 ## X0492  Nested constraint on the wire
 
-Only the outer parameter of a remote call can carry a range or length constraint. Validate individual fields in the implementation.
+Only the outer parameter of a remote call can carry a range or length constraint. Validate individual fields in the implementation. Remote calls also reject records with private fields. Send only the public data in a separate record.
 
 ```x error X0492
 record Box {

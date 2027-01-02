@@ -35,9 +35,9 @@ function settings(voice = false) {
   const choices = vendors().filter(v => !voice || listener(v.id) || (v.id.startsWith('custom-') && !v.anthropic));
   const local = voice ? 'Windows 本机听写' : '离线';
   $('vendorLabel').textContent = voice ? '识别服务' : '大模型厂商';
-  $('vendor').replaceChildren(new Option(local,''),...choices.map(v => new Option(v.name,v.id)),new Option('＋ 自定义厂商','new'));
+  $('vendor').replaceChildren(new Option(local,''),...choices.map(v => new Option(v.name,v.id)),new Option('+ 自定义厂商','new'));
   const {selected, profiles} = selection();
-  $('using').textContent = `正在使用　${selected ? (vendor(selected)?.name || selected) + ' · ' + profiles[selected]?.[0] : local}`;
+  $('using').textContent = `正在使用 ${selected ? (vendor(selected)?.name || selected) + ' · ' + profiles[selected]?.[0] : local}`;
   $('vendor').value = selected;
   $('pauseRow').hidden = !voice;
   $('pause').value = config.pause;

@@ -113,11 +113,13 @@ Those marked * modify the value itself.
 |---|---|
 | Integers | `pow` `abs` `checked_add` `checked_sub` `checked_mul` `wrapping_add` `wrapping_sub` `wrapping_mul` `count_ones` `leading_zeros` `trailing_zeros` `rotate_left` `rotate_right` |
 | Lists | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `filter_map` `partition` `any` `all` `find` `position` `count` `take` `skip` `slice` `chunks` `windows` `unique` `enumerate` `binary_search` `reversed` `sorted` `sorted_by` `sorted_with` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `extend`* `swap`* `clear`* |
-| Maps | `len` `is_empty` `get` `contains` `keys` `values` `entries` `map_values` `insert`* `remove`* `clear`* |
+| Maps | `len` `is_empty` `get` `contains` `keys` `values` `entries` `map_values` `insert`* `update`* `remove`* `clear`* |
 | Text | `len` (in bytes) `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `trim_start` `trim_end` `upper` `lower` |
 | Bytes | `len` `is_empty` `get` `slice` `find` `list`. Create them with `Bytes.of(list)`, `Bytes.join(parts)` or `text.bytes()` |
 | `Option` | `is_some` `is_none` `unwrap_or` `map` `and_then` `ok_or` |
 | `Result` | `is_ok` `is_err` `unwrap_or` `map` `and_then` `map_err` `ok` `err` |
+
+`set m[k] = v` adds or replaces an entry. Reading `m[k]` requires the key to exist. Use `m.get(k)` if it might be absent. You can change an existing value in place, as in `lists[name].push(3)`. For nested assignments, only the final key can be new. `update` applies the function to the old value or to `start` if the key is missing.
 
 ## Standard library
 

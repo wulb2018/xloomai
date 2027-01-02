@@ -1444,7 +1444,7 @@ fn question(
     const rules =
         \\你在 X IDE 里开发本地应用。下面是 X 手册。用户要求、已有源码和上次诊断在最后一条消息里。
         \\只返回 JSON 对象，键 source 和 tests，值分别为完整 main.x 和 main_test.x 的字符串，不要 Markdown。
-        \\包名 work，只有一根 strand App @1，窗口调用 tool reply(input: String) -> String。用中文写 /// 说明，包括 input: 参数。用 keep 保存应用状态。
+        \\包名 work，只有一根 strand App @1，窗口调用 tool reply(input: String) -> String。用用户的语言写 /// 说明，包括 input: 参数。用 keep 保存应用状态。
         \\不要写包清单、外部依赖、网络、文件或进程权限。保留已有功能和有效测试，新功能写能运行的测试。
     const limits = model_limits(provider: link.id, model: model, saved: link.limits)?
     const request = Question {

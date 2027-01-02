@@ -195,3 +195,53 @@ interface Counter @1 resource {
     fn close(id: Ticket)
 }
 ```
+
+## X0717  An item may move while a method waits
+
+Another call can grow the list or remove the item during a wait. A `var` method would then write to the wrong place. This applies to items in strand fields and mutable receivers, including fields inside list or map items.
+
+```x error X0717
+record Cell {
+    n: I64
+}
+
+fn (var c: Cell) change() {
+    wait 1ms
+    set c.n = c.n + 1
+}
+
+/// Test.
+strand Demo @1 {
+    var items: List[Cell] = [Cell { n: 1 }]
+
+    /// Test.
+    tool run() -> I64 {
+        items[0].change()
+        return items[0].n
+    }
+}
+```
+
+Wait before looking up the item. Then make the change in a method that returns without waiting.
+
+```x
+record Cell {
+    n: I64
+}
+
+fn (var c: Cell) change() {
+    set c.n = c.n + 1
+}
+
+/// Test.
+strand Demo @1 {
+    var items: List[Cell] = [Cell { n: 1 }]
+
+    /// Test.
+    tool run() -> I64 {
+        wait 1ms
+        items[0].change()
+        return items[0].n
+    }
+}
+```

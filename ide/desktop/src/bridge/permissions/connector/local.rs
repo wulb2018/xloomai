@@ -1,5 +1,5 @@
 //! Bind the request to locked local inputs. Never persist arguments or credentials.
-use super::{json, why, Result, Value, STALE, WAIT};
+use super::{json, why, Result, Value, stale_message, WAIT};
 use std::{
     cell::RefCell,
     fs::File,
@@ -36,7 +36,7 @@ struct Locked {
 }
 impl Locked {
     fn read(path: &Path, limit: u64) -> Result<(Self, Vec<u8>)> {
-        let parent = path.parent().ok_or(STALE)?;
+        let parent = path.parent().ok_or(stale_message())?;
         let folder = Root::directory(parent, Default::default())
             .map_err(why)?
             .working_directory(parent)
@@ -49,7 +49,7 @@ impl Locked {
             .map_err(why)?;
         let meta = file.metadata().map_err(why)?;
         if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() > limit {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let mut bytes = Vec::new();
         (&file)
@@ -57,7 +57,7 @@ impl Locked {
             .read_to_end(&mut bytes)
             .map_err(why)?;
         if bytes.len() as u64 != meta.len() {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         Ok((
             Self {
@@ -105,22 +105,22 @@ impl Plan {
         let [project, provider, model, stamp, _, source, name, method, args, _]: [String; 10] =
             serde_json::from_str(raw).map_err(why)?;
         if !label(&project) || !label(&name) || !label(&method) || args.len() > 65536 {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let arguments: Value = serde_json::from_str(&args).map_err(why)?;
         if !arguments.is_object() {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let desk = root.join("desk");
         let (saved, _) =
             Locked::read(&desk.join("apps").join(format!("{project}.json")), 64 << 20)?;
         let (settings, bytes) = Locked::read(&desk.join("mcp.json"), 8 << 20)?;
         if saved.sum != source || settings.sum != stamp {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let data: Value = serde_json::from_slice(&bytes).map_err(why)?;
         let entry = &data["mcpServers"][&name];
-        let command = entry["command"].as_str().ok_or(STALE)?;
+        let command = entry["command"].as_str().ok_or(stale_message())?;
         let argv: Vec<String> = entry
             .get("args")
             .map(|v| serde_json::from_value(v.clone()))
@@ -130,7 +130,7 @@ impl Plan {
         let exe = Path::new(command);
         if !entry
             .as_object()
-            .ok_or(STALE)?
+            .ok_or(stale_message())?
             .keys()
             .all(|k| matches!(k.as_str(), "command" | "args"))
             || !exe.is_absolute()
@@ -151,14 +151,14 @@ impl Plan {
                         })
                 })
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         // The image hash of a script host says nothing about the program it loads.
         // Exclude common hosts even before asking the operator to check the rest.
         let stem = exe
             .file_stem()
             .and_then(|v| v.to_str())
-            .ok_or(STALE)?
+            .ok_or(stale_message())?
             .to_ascii_lowercase();
         if stem.starts_with("python")
             || matches!(
@@ -188,16 +188,16 @@ impl Plan {
                     | "xtest"
             )
         {
-            return Err("脚本宿主与解释器需逐次确认。".into());
+            return Err(x_ide_text::t!("脚本宿主与解释器需逐次确认。").into());
         }
         let drive = [command.as_bytes()[0] as u16, 58, 92, 0];
         // DRIVE_FIXED. Never inspect a mapped network program to prepare an offer.
         if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr()) } != 3 {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let (image, code) = Locked::read(exe, 128 << 20)?;
-        if !code.starts_with(b"MZ") || inspect(&code).map_err(|_| STALE)?.library {
-            return Err(STALE.into());
+        if !code.starts_with(b"MZ") || inspect(&code).map_err(|_| stale_message())?.library {
+            return Err(stale_message().into());
         }
 
         let canonical = exe.canonicalize().map_err(why)?;
@@ -207,7 +207,7 @@ impl Plan {
                 .and_then(|s| s.strip_prefix(r"\\?\"))
                 .is_none_or(|s| !s.eq_ignore_ascii_case(&command.replace('/', r"\")))
         {
-            return Err(STALE.into());
+            return Err(stale_message().into());
         }
         let birth = image
             .file
@@ -286,12 +286,12 @@ impl Plan {
         let server = Server::start_with_context(&self.config, binding, &ctx, WAIT)
             .map_err(|_| Failure::Uncertain)?;
         let checked = (|| {
-            let snapshot = server.snapshot(&self.method, WAIT).map_err(|_| STALE)?;
+            let snapshot = server.snapshot(&self.method, WAIT).map_err(|_| stale_message())?;
             if snapshot.transport() != Transport::Stdio
                 || snapshot.binding() != binding
                 || snapshot.declaration().len() > 1 << 20
             {
-                return Err(STALE.to_string());
+                return Err(stale_message().to_string());
             }
             let value: Value = serde_json::from_slice(snapshot.declaration()).map_err(why)?;
             let a = &value["annotations"];
@@ -301,7 +301,7 @@ impl Plan {
                 || a["destructiveHint"] != false
                 || value["inputSchema"]["type"] != "object"
             {
-                return Err("缺少只读、封闭且无破坏性的工具声明。".into());
+                return Err(x_ide_text::t!("缺少只读、封闭且无破坏性的工具声明。").into());
             }
             Ok((hash(snapshot.declaration())?, snapshot))
         })();
@@ -320,13 +320,13 @@ impl Plan {
     }
 }
 fn reap(server: &Server) -> std::result::Result<(), Failure> {
-    super::post(json!({"event":"phase","text":"正在核对连接器进程及管道是否已退出"}));
+    super::post(json!({"event":"phase","text":x_ide_text::t!("正在核对连接器进程及管道是否已退出")}));
     let ticket = server.abort_and_reap();
     loop {
         match ticket.wait(WAIT) {
             ReapStatus::Pending => {
                 super::post(
-                    json!({"event":"phase","text":"连接器仍在清理，暂不交付结果，请勿重复调用"}),
+                    json!({"event":"phase","text":x_ide_text::t!("连接器仍在清理，暂不交付结果，请勿重复调用")}),
                 );
             }
             ReapStatus::Reaped(_) => return Ok(()),

@@ -113,11 +113,13 @@
 |---|---|
 | 整数 | `pow` `abs` `checked_add` `checked_sub` `checked_mul` `wrapping_add` `wrapping_sub` `wrapping_mul` `count_ones` `leading_zeros` `trailing_zeros` `rotate_left` `rotate_right` |
 | 列表 | `len` `is_empty` `get` `first` `last` `contains` `map` `flat_map` `filter` `filter_map` `partition` `any` `all` `find` `position` `count` `take` `skip` `slice` `chunks` `windows` `unique` `enumerate` `binary_search` `reversed` `sorted` `sorted_by` `sorted_with` `min` `max` `min_by` `max_by` `sum` `group_by` `fold` `push`* `pop`* `insert`* `remove`* `extend`* `swap`* `clear`* |
-| 表 | `len` `is_empty` `get` `contains` `keys` `values` `entries` `map_values` `insert`* `remove`* `clear`* |
+| 表 | `len` `is_empty` `get` `contains` `keys` `values` `entries` `map_values` `insert`* `update`* `remove`* `clear`* |
 | 文字 | `len`（字节数） `is_empty` `chars` `bytes` `split` `contains` `starts_with` `ends_with` `trim` `trim_start` `trim_end` `upper` `lower` |
 | 字节 | `len` `is_empty` `get` `slice` `find` `list`；用 `Bytes.of(列表)`、`Bytes.join(几段)`、`文字.bytes()` 得到 |
 | `Option` | `is_some` `is_none` `unwrap_or` `map` `and_then` `ok_or` |
 | `Result` | `is_ok` `is_err` `unwrap_or` `map` `and_then` `map_err` `ok` `err` |
+
+`set m[k] = v` 新增或替换一项。读 `m[k]` 时键必须存在，不确定就用 `m.get(k)`。`lists[name].push(3)` 直接修改已有的列表，嵌套赋值时只有最后一层的键可以是新的。`update` 把旧值交给函数，键不在时用 `start` 计算。
 
 ## 标准库
 

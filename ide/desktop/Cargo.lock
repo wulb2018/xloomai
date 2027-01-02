@@ -1458,6 +1458,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "x_agent",
+ "x_ide_text",
  "x_link",
  "x_runtime",
 ]
@@ -1467,6 +1468,7 @@ name = "x_capture"
 version = "0.1.0"
 dependencies = [
  "windows-sys",
+ "x_ide_text",
  "x_mic",
 ]
 
@@ -1477,6 +1479,7 @@ dependencies = [
  "getrandom",
  "serde_json",
  "tempfile",
+ "x_ide_text",
 ]
 
 [[package]]
@@ -1488,6 +1491,7 @@ dependencies = [
  "serde_json",
  "windows-sys",
  "x_files",
+ "x_ide_text",
  "x_pdf",
 ]
 
@@ -1503,6 +1507,13 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-sys",
+]
+
+[[package]]
+name = "x_ide_text"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -1643,6 +1654,7 @@ dependencies = [
  "futures-util",
  "reqwest 0.13.5",
  "tokio",
+ "x_ide_text",
 ]
 
 [[package]]
@@ -1653,6 +1665,7 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-sys",
+ "x_ide_text",
 ]
 
 [[package]]
@@ -1680,6 +1693,7 @@ dependencies = [
  "x_control_host",
  "x_document",
  "x_files",
+ "x_ide_text",
  "x_keys",
  "x_mcp",
  "x_runtime",
