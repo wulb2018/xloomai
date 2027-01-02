@@ -114,10 +114,9 @@
         76,
         92,
         104,
-        108,
-        109,
-        110,
-        117
+        105,
+        106,
+        113
       ]
     },
     "embedded": {
@@ -864,7 +863,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "b63a87f32a319715edd1191ae65fb9237a147d2b22d04aac4c1b79fbc9c76f18",
+  "inputs_sha256": "d9c4c3ecd1b39c839360d3276c16152755ed1344132b758fc121fff2525130e4",
   "x_packages": {
     "ide/controller": {
       "sources": 7,

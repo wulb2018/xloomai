@@ -6,6 +6,8 @@ on:
     branches: [test, linux]
     paths:
       - tools/release/**
+      - docs/manual/01-start.md
+      - editors/vscode/**
       - runtime/seal/**
       - tools/ci/linux-exe.sh
       - .github/workflows/linux-package.yml
@@ -34,7 +36,8 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           work=$(mktemp -d)
           bin="$work/linux-bin.tar"
-          dir="$work/x-0.0.0-ci-linux-x64"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          dir="$work/x-$version-linux-x64"
           archive="$dir.tar.gz"
           # 每次记录当前步骤。保留被测命令退出状态，并将末尾输出放进公开注解。
           check() {
@@ -56,11 +59,13 @@ jobs:
           check Validate python3 tools/release/linux_package.py check "$bin" "$GITHUB_SHA"
           needs=$(tar -xOf "$bin" needs.json)
           echo "::notice title=Linux requirements::$needs"
-          mkdir "$dir"
-          check README node tools/release/docs.js "$dir" 0.0.0-ci "$GITHUB_SHA" linux
+          check Prepare bash tools/release/prepare.sh "$dir"
+          check README node tools/release/docs.js "$dir" "$version" "$GITHUB_SHA" linux
           check Pack python3 tools/release/linux_package.py pack "$bin" "$GITHUB_SHA" "$dir" "$archive"
           check Smoke bash tools/release/smoke-linux.sh "$archive"
           echo "::notice title=Smoke tests::AlmaLinux 8, Debian 12 slim, Ubuntu 22.04, Fedora latest and HTTPS passed"
+          check Manual bash tools/release/verify.sh package "$archive"
+          echo "::notice title=Manual::$(tail -n 1 "$work/log")"
           check Extract tar -xzf "$archive" -C "$work"
           check A10 bash tools/ci/linux-exe.sh "$dir" A10
           echo "::notice title=Linux executable::ok A10 on AlmaLinux 8"

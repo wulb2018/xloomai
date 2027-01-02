@@ -74,21 +74,52 @@ def pack(files, commit, root, output):
     (root.parent / "linux.rustc").write_bytes(files["rustc"])
 
 
+def same(files, package):
+    """只读安装包，核对同一顶层目录下的三个程序和三份许可。"""
+    root = None
+    seen = set()
+    with tarfile.open(package, "r:gz") as tar:
+        for member in tar:
+            folder, _, name = member.name.partition("/")
+            # 防止 root/./x 或 root//x 被当成另一个文件，解包后却覆盖 x。
+            if any(part in ("", ".", "..") for part in member.name.split("/")):
+                raise ValueError(f"non-canonical path: {member.name}")
+            if root is not None and root != folder:
+                raise ValueError(f"unexpected directory: {member.name}")
+            root = folder
+            if name not in PROGRAMS and name not in LICENSES:
+                continue
+            if name in seen or not member.isfile():
+                raise ValueError(f"duplicate or non-regular file: {name}")
+            if name in PROGRAMS and not member.mode & 0o111:
+                raise ValueError(f"not executable: {name}")
+            if member.size != len(files[name]) or tar.extractfile(member).read() != files[name]:
+                raise ValueError(f"content mismatch: {name}")
+            seen.add(name)
+    missing = (PROGRAMS | LICENSES) - seen
+    if missing:
+        raise ValueError(f"missing files: {sorted(missing)}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("check", "pack"):
+    for command in ("check", "pack", "same"):
         sub = commands.add_parser(command)
         sub.add_argument("archive", type=Path)
         sub.add_argument("commit")
         if command == "pack":
             sub.add_argument("root", type=Path)
             sub.add_argument("output", type=Path)
+        elif command == "same":
+            sub.add_argument("package", type=Path)
     args = parser.parse_args()
     try:
         files = check(args.archive, args.commit)
         if args.command == "pack":
             pack(files, args.commit, args.root.resolve(), args.output)
+        elif args.command == "same":
+            same(files, args.package)
     except (ValueError, OSError, tarfile.TarError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
