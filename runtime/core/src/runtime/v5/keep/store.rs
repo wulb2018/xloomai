@@ -139,12 +139,13 @@ fn decode(
     if !errors.is_empty() {
         return Err("invalid type table".into());
     }
+    let table = x_xir::TypeTable::new(unit.types);
     let mut values = BTreeMap::new();
     while !rest.is_empty() {
         let (name, ty) = (next_text(&mut rest)?, next_text(&mut rest)?);
         let (shape, data) = (next_text(&mut rest)?, next(&mut rest)?);
         let heap = Heap::new(live.copies());
-        let coder = Coder::new(&unit.types, &ty)?;
+        let coder = Coder::new(table.layouts(), &ty)?;
         let addr = coder
             .decode(data.into(), &heap)
             .map_err(|e| format!("keep {name}: {e}"))?;

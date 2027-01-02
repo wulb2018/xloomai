@@ -332,13 +332,13 @@ impl Images {
                         if !errors.is_empty() {
                             return Err("invalid `keep` type table".into());
                         }
-                        types = Some(unit.types);
+                        types = Some(x_xir::TypeTable::new(unit.types));
                     }
                     m.keeps.push(keep::Field::parse(
                         key,
                         &value,
                         r,
-                        types.as_deref().unwrap(),
+                        types.as_ref().unwrap().layouts(),
                         d.state_size,
                     )?);
                 }
@@ -431,7 +431,7 @@ impl Images {
                         if !errors.is_empty() && !m.info.types.is_empty() {
                             return Err("invalid membrane type table".into());
                         }
-                        types = Some(unit.types);
+                        types = Some(x_xir::TypeTable::new(unit.types));
                     }
                     if self.clock.is_virtual()
                         && !p.fields.iter().chain(&p.inputs).any(|f| f.name() == key)
@@ -443,7 +443,7 @@ impl Images {
                     }
                     let bound = self.membranes.bind(
                         &mut p,
-                        types.as_deref().unwrap(),
+                        types.as_ref().unwrap().layouts(),
                         Declaration {
                             key: &key,
                             source: &m.info.sources[port],
