@@ -27,12 +27,22 @@ bash tools/release/verify.sh all batch
   bash tools/release/linux.sh source.tar "$commit" .
   ```
 
-  在 Windows Git Bash 中运行 `X_LINUX_BIN='/d/构建/linux-bin.tar' bash tools/release/pack.sh --commit HEAD` 就能直接使用这份中间包，无需 WSL。只用自己可信的编译结果。脚本在编译插件和 Windows 程序前检查提交号、文件、架构和库要求。
+  在 Windows Git Bash 中给打包和验收指定同一份中间包，无需 WSL。只用自己可信且已按手册验证过的编译结果。脚本在编译插件和 Windows 程序前检查提交号、文件、架构和库要求。
+
+  ```bash
+  export X_LINUX_BIN='/d/构建/linux-bin.tar'
+  bash tools/release/pack.sh --commit HEAD
+  bash tools/release/verify.sh all batch  # 用实际批次名替换 batch
+  ```
+
+  此时 `verify.sh` 从 `release.json` 读取提交号，调用 `python -X utf8 tools/release/linux_package.py same <linux-bin.tar> <提交号> <安装包.tar.gz>`。先检查中间包，再逐字节对比三个 Linux 程序和三份许可，核对文件类型、重复项和程序的执行权限。Windows 上不再运行 Linux 程序。未设 `X_LINUX_BIN` 时仍用 WSL，两者都没有就报错。
 - IntelliJ 插件要用一个 2024.1 的 JetBrains IDE 里的库来编译（为了支持这个版本）。脚本到 `C:`、`D:` 的 `Program Files\JetBrains` 里找，装在别处时用 `X_IDE` 指定。找不到时照样出包，只是里面没有这个插件。
 
 各端源码用 git archive 从同一提交导出。每端单独使用新的编译目录，Cargo 离线并锁定依赖。编辑器插件使用自己的版本号。
 
 ## 包里有什么
+
+在源码根目录运行 `bash tools/release/prepare.sh <新目录> [IntelliJ插件.zip]`，准备两端通用的文件并生成 VS Code 插件。打包脚本在插件就位后调用 `docs.js` 生成对应平台的说明。
 
 `x`、`xhost`、`xtest`，`docs/manual/`、`skills/x-lang/`、`spec/`，两个编辑器插件，第三方代码的许可声明 `licenses/`，一页 `README.md`。`README.md` 由 `docs.js` 写；文档里指向包外的链接改成普通文字。
 
@@ -50,7 +60,9 @@ bash tools/release/verify.sh all batch
 
 ## 验证做了什么
 
-`verify.sh` 把包解到一个新的临时目录（名字里有空格和汉字），清空环境变量，PATH 里只留这个包和系统自带的程序，然后：
+GitHub 的 Linux package 工作流使用同一套脚本和真实版本号，省去 IntelliJ 插件。先用 `smoke-linux.sh` 在 AlmaLinux 8、Debian 12 slim、Ubuntu 22.04 和 Fedora 上试用，再在 Linux 上用 `bash tools/release/verify.sh package <安装包.tar.gz>` 单独验证手册、许可和程序。单包模式不检查批次清单、文档源码或 SHA256SUMS。所有检查通过后只上传 `linux-bin.tar`。
+
+完整批次用 `verify.sh all` 验证。对需要实际运行的工具链，脚本把包解到一个新的临时目录（名字里有空格和汉字），清空环境变量，PATH 里只留这个包和系统自带的程序，然后：
 
 1. 照**包里的**手册第 1 篇，运行 `x new`、`x test`、`x run` 等每一条命令（Windows 上用自带的 PowerShell 5.1），再运行 `--version`、`x fmt --check`、`x check`；`x run` 等人打字时，把手册里 `> ` 后面的字给它；
 2. 手册里写的每一行输出都要出现；
@@ -60,4 +72,4 @@ bash tools/release/verify.sh all batch
 6. 在运行包内程序前，用 git archive 导出清单指定提交的中英文手册、规范和技能文档。核对两个工具链包及 IDE 的 guide，缺少文档、行数变化、围栏代码或行内代码不同都会中止验收。
 7. 检查 x test --json 的总数大于零，全部通过且零跳过。暂时移走解压副本中的 xtest 后要求退出码 1。
 
-它验证不了的：在真的没装过任何开发工具的电脑上、在旧的 Linux 发行版上运行。
+这些检查仍不能替代在从未安装过开发工具的 Windows 电脑上试用。
