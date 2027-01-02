@@ -828,7 +828,7 @@
     ".pack": 5,
     ".ps1": 2,
     ".rs": 83,
-    ".sh": 6,
+    ".sh": 4,
     ".svg": 2,
     ".toml": 8,
     ".x": 35,
@@ -843,7 +843,7 @@
   "ide_only": [
     "xide"
   ],
-  "inputs_sha256": "d0c3215b6004f1e9494fe4724dff68b4718647b818714e99992d0a6c3b1d4fc7",
+  "inputs_sha256": "65a09ecd539dd94f979280e736b3feb71f7005f15daa9736f1114c6f9e1b961f",
   "x_packages": {
     "ide/controller": {
       "sources": 7,
