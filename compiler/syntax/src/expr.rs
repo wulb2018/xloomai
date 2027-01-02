@@ -406,6 +406,7 @@ impl Parser {
                 let body = self.expr()?;
                 ExprKind::Lambda { params, body: Box::new(body) }
             }
+            Tok::Kw(Kw::If) => return self.if_expr(),
             Tok::Kw(Kw::Match) => return self.match_expr(),
             Tok::Kw(Kw::Together) => return self.together_expr(),
             Tok::Kw(Kw::Fire) => {
@@ -441,6 +442,42 @@ impl Parser {
             }
         }
         Ok(Expr { kind: ExprKind::Record { ty, fields }, pos })
+    }
+
+    fn if_expr(&mut self) -> PResult<Expr> {
+        let pos = self.pos();
+        self.bump();
+        let mut arms = Vec::new();
+        loop {
+            arms.push((self.cond()?, self.branch_value()?));
+            if !self.eat_kw(Kw::Else) {
+                self.error(Diag::new("X0035", pos.line, pos.col, "`if` used as a value needs an `else`")
+                    .hint("add `else { value }`; without it there is no value when the condition is false"));
+                return Err(());
+            }
+            self.longer()?;
+            if !self.eat_kw(Kw::If) {
+                let else_ = Box::new(self.branch_value()?);
+                return Ok(Expr { pos, kind: ExprKind::If { arms, else_ } });
+            }
+        }
+    }
+
+    fn branch_value(&mut self) -> PResult<Expr> {
+        self.expect_p(P::LBrace, "`{`")?;
+        self.skip_nl();
+        if matches!(self.peek(), Tok::Kw(Kw::Return | Kw::Const | Kw::Var | Kw::Set | Kw::While | Kw::For
+            | Kw::Break | Kw::Continue | Kw::Trial | Kw::Hold | Kw::During | Kw::Require | Kw::Expect | Kw::Fire
+            | Kw::Provide | Kw::Draft | Kw::Apply)) {
+            let p = self.pos();
+            self.error(Diag::new("X0020", p.line, p.col, "each branch of an if used as a value is one expression")
+                .hint("to run statements, write the `if` on its own line and change a `var`"));
+            return Err(());
+        }
+        let value = self.expr()?;
+        self.skip_nl();
+        self.expect_p(P::RBrace, "`}`")?;
+        Ok(value)
     }
 
     fn match_expr(&mut self) -> PResult<Expr> {

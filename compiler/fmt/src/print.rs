@@ -135,7 +135,7 @@ impl<'s, 't, S: Sink<'t>> Flow<'s, 't, S> {
         }
         self.sink.enter(g);
         if let Body::Items(b) = &g.body {
-            let pad = g.kind == Kind::Record && !b.items.is_empty();
+            let pad = matches!(g.kind, Kind::Record | Kind::IfValue) && !b.items.is_empty();
             self.raw(if pad { " " } else { "" });
             for (k, item) in b.items.iter().enumerate() {
                 if k > 0 && g.kind != Kind::Paren {
@@ -153,7 +153,7 @@ impl<'s, 't, S: Sink<'t>> Flow<'s, 't, S> {
 }
 
 fn braces(g: &Group) -> bool {
-    matches!(g.kind, Kind::Block | Kind::Record)
+    matches!(g.kind, Kind::Block | Kind::Record | Kind::IfValue)
 }
 
 /// 同一行里相邻的两个词法单元之间要不要空格（spec/format.md 第 4 节）。
@@ -321,7 +321,7 @@ impl Writer<'_> {
             }
             let multi_str = matches!(item.nodes.last(), Some(Node::Tok(i)) if matches!(self.s.toks[*i].tok, Tok::MStr(_)));
             let comma = match kind {
-                Kind::Paren | Kind::Block => false,
+                Kind::Paren | Kind::Block | Kind::IfValue => false,
                 Kind::Plain => !last,
                 _ => !last || !multi_str,
             };

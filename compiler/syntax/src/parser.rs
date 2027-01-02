@@ -1367,7 +1367,7 @@ impl Parser {
             }
             Tok::Kw(Kw::While) => {
                 self.bump();
-                let cond = self.expr()?;
+                let cond = self.cond()?;
                 let body = self.block()?;
                 StmtKind::While { cond, body }
             }
@@ -1474,16 +1474,26 @@ impl Parser {
         Ok(Stmt { kind, pos, resource })
     }
 
+    pub(crate) fn cond(&mut self) -> PResult<Cond> {
+        if self.eat_kw(Kw::Const) {
+            let name = self.value_name("constant")?;
+            self.expect_p(P::Eq, "`=`")?;
+            Ok(Cond::Bind { name, value: self.expr()? })
+        } else {
+            Ok(Cond::Expr(self.expr()?))
+        }
+    }
+
     fn if_stmt(&mut self) -> PResult<StmtKind> {
         self.bump();
-        let cond = self.expr()?;
+        let cond = self.cond()?;
         let body = self.block()?;
         let mut arms = vec![(cond, body)];
         let mut else_ = None;
         while self.eat_kw(Kw::Else) {
             self.longer()?;
             if self.eat_kw(Kw::If) {
-                let cond = self.expr()?;
+                let cond = self.cond()?;
                 let body = self.block()?;
                 arms.push((cond, body));
             } else {

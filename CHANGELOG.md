@@ -4,6 +4,7 @@
 
 语言和标准库：
 
+- `if` 可以选值，如 `if member { 80 } else { 100 }`。`if const`、`while const` 可以直接取出 `Option` 里的值。
 - 位运算：`&` `|` `^` `~` `<<` `>>`，整数的 `count_ones`、`leading_zeros`、`trailing_zeros`、`rotate_left`、`rotate_right`，还有 `checked_*`、`wrapping_*` 和 `wrap_to[U8](x)`。位移和 `&` 这些混着写时要加括号。
 - `match` 可以写范围 `1..=9`、几个值 `1 | 2`、条件 `if`、列表 `[first, ..]`，也能直接对文字、字符和数字用。
 - 列表、表、文字、`Option`、`Result` 多了三十多个方法，例如 `slice`、`chunks`、`enumerate`、`filter_map`、`sorted_with`、`entries`、`trim_start`、`map`、`and_then`、`ok_or`。`Bytes` 可以写 `b[i]`。
