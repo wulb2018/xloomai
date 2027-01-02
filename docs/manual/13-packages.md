@@ -120,6 +120,24 @@ xhost --state data --allow-net api.example.com:443 build/app.Api.xs build/app.We
 
 启动不了时看退出码：`x run` 是 0 做成了，1 源码有错误、工具失败、没有同意、启动不了，2 命令写错了。
 
+## 做成一个文件
+
+在 Windows 上进入 X 源码目录，编译并运行示例。
+
+```powershell
+x build examples/pick --exe pick.exe
+"one cat" | .\pick.exe cat
+```
+
+包的 `x.pack` 里要有 `start`。对方的系统和处理器架构与你相同，就能直接运行这个文件，不用安装 X。所有参数都交给程序，包括 `--help`。
+
+在 `x build` 时只放行程序真正需要的权限，做好以后就不能改了。根包自动得到终端。程序要存数据时，加上 `--state "{data}"`，就会用当前用户数据目录下以包名命名的目录。路径开头的 `{exe}` 代表程序所在目录。其他相对路径从启动时的当前目录算。
+
+- 密钥留在用户自己的电脑上。先在那里用 `xhost key set` 存好。没装 X 时，单独提供配套的 `xhost` 用来存密钥。
+- 把 `pick-licenses.txt` 和 `pick.exe` 一起交给对方。若 `x` 旁边没有 `licenses/`，分发前用 `tools/release/licenses.sh` 准备好声明。
+- 文件默认没有签名。从网上下载后首次运行，Windows 可能提醒“未知发布者”。可以用自己的证书在生成后签名，命令是 `signtool sign /fd SHA256 …`。
+- 镜像不压缩，运行时也不解到临时目录，以减少误报。遇到误报时，可去杀毒软件厂商的网站提交样本，请厂商复核。
+
 ## 放在两台机器上
 
 一根线可以用另一台机器上的线，代码和用本机的完全一样。只要在接口后面写 `remote`：
@@ -210,6 +228,8 @@ xhost --rpc-loopback --wait-ms 2000 build/library.Reader.xs --rpc-connect 1.book
 更多规则见 [`spec/remote.md`](../../spec/remote.md)，部署见 [`runtime/remote`](../../runtime/remote/README.md)。
 
 ## 把程序给别人
+
+用 `--exe` 做好的命令行程序，把程序文件和许可声明一起发给对方就行。对方不用安装 X。
 
 - 你用 X 写的程序归你，可以闭源和收费，不用注明用了 X。`xhost` 和标准库跟着你的程序一起给出去时也一样。
 - 随 X 一起的第三方代码有自己的许可证，放在安装包的 `licenses/` 里。把 `xhost` 交给别人时，把这个目录一起带上。

@@ -6,6 +6,8 @@
 Get-Content notes.txt | x run examples/pick -- cat
 ```
 
+在 Windows 上运行 `x build examples/pick --exe pick.exe`，就能把它做成一个文件，交给没有安装 X 的人运行。
+
 | 写法 | 作用 |
 |---|---|
 | `pick 文字` | 打印有这段文字的行。在终端里把找到的文字标成红色 |

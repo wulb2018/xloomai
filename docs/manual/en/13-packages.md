@@ -120,6 +120,24 @@ xhost --state data --allow-net api.example.com:443 build/app.Api.xs build/app.We
 
 If it does not start, look at the exit code of `x run`. 0 is success. 1 means the source has errors, the tool failed, approval was not given, or it could not start. 2 means the command was wrong.
 
+## Make one file
+
+From the X source directory on Windows, build and run the sample with these commands.
+
+```powershell
+x build examples/pick --exe pick.exe
+"one cat" | .\pick.exe cat
+```
+
+The package needs a `start` entry in `x.pack`. Anyone using the same operating system and processor architecture can run the file without installing X. All arguments go to the program, including `--help`.
+
+Pass only the permissions the program needs to `x build`. They are fixed in the file. The root package gets its terminal automatically. For a program that saves state, add `--state "{data}"` to use the package's directory under the current user's data directory. Start a path with `{exe}` to refer to the program's directory. Other relative paths use the working directory at startup.
+
+- Keys stay on the user's computer. Use `xhost key set` there first. If X is not installed, supply the matching `xhost` for this step.
+- Send `pick-licenses.txt` with `pick.exe`. If there is no `licenses/` next to `x`, prepare the notices with `tools/release/licenses.sh` before distribution.
+- The file is unsigned. Windows may show “Unknown publisher” the first time a downloaded program runs. You can sign the finished file with your own certificate using `signtool sign /fd SHA256 …`.
+- Images are stored uncompressed and run without extraction to reduce false alarms. If antivirus software flags the program in error, submit the sample to the vendor for review.
+
 ## On two machines
 
 A strand can use a strand on another machine with exactly the same code as a local one. Just add `remote` to the interface:
@@ -210,6 +228,8 @@ When writing such an interface:
 More rules are in [`spec/remote.md`](../../../spec/remote.md), and deployment is covered in [`runtime/remote`](../../../runtime/remote/README.md).
 
 ## Giving your program to others
+
+For a command-line program built with `--exe`, send the executable and its notices. The recipient can run it without X.
 
 - Programs you write in X are yours. You may close the source and sell them, and you do not have to mention X. This also holds for `xhost` and the standard library shipped along with your program.
 - Third-party code that comes with X has its own licenses, found in `licenses/` in the archive. When you give `xhost` to others, include that directory.

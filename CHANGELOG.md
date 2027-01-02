@@ -18,6 +18,8 @@
 
 工具：
 
+- 命令行程序能做成一个文件：`x build 目录 --exe 文件`。发给别人就能运行，对方不用装 X。现在只能在 Windows 上做。
+
 - 栈快用完时报 `stack overflow`，不再报成非法指令。
 - 报错、提示、用法说明和 `x new` 生成的文字都改成英文。编号、`--json` 的字段名和退出码不变。
 - 语言服务器 `x lsp`：补全列出 `resource`、`remote`、`many`、`len`、`limit`、`quiet` 等上下文词；`reweave` 的大括号里给出 `replace`、`insert`、`retire`；膜里给出 `at`、`read`、`write`、`layered`、`shared`。
