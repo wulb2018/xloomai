@@ -3,6 +3,7 @@ mod bridge;
 mod desktop;
 mod handoff;
 mod io;
+mod language;
 mod pdf;
 mod place;
 mod resident;

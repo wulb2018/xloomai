@@ -14,6 +14,10 @@ function invalidate() {
   $('probe').disabled = $('fetchModels').disabled = false;
   $('feedback').textContent = $('formError').textContent = '';
 }
+$('language').onchange = () => {
+  $('language').disabled = true;
+  send('saveLanguage', {language:$('language').value});
+};
 function settings(voice = false) {
   if (!config || saving || state !== 'idle') return;
   pane('setup');
@@ -33,7 +37,7 @@ function settings(voice = false) {
   $('vendorLabel').textContent = voice ? '识别服务' : '大模型厂商';
   $('vendor').replaceChildren(new Option(local,''),...choices.map(v => new Option(v.name,v.id)),new Option('＋ 自定义厂商','new'));
   const {selected, profiles} = selection();
-  $('using').textContent = '正在使用　' + (selected ? (vendor(selected)?.name || selected) + ' · ' + profiles[selected]?.[0] : local);
+  $('using').textContent = `正在使用　${selected ? (vendor(selected)?.name || selected) + ' · ' + profiles[selected]?.[0] : local}`;
   $('vendor').value = selected;
   $('pauseRow').hidden = !voice;
   $('pause').value = config.pause;
@@ -56,11 +60,11 @@ function renderNames(extra = []) {
     group.append(pick);
     if (saved.includes(name)) {
       const remove = document.createElement('button');
-      remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label','移除模型 '+name);
+      remove.type = 'button'; remove.textContent = '×'; remove.setAttribute('aria-label',`移除模型 ${name}`);
       remove.onclick = () => {
         if (confirming !== 'model:'+name) {
           confirming = 'model:'+name;
-          $('formError').textContent = '再次点击 × 移除 '+name+'，当前模型被移除后将切至下一项或本机默认。';
+          $('formError').textContent = `再次点击 × 移除 ${name}，当前模型被移除后将切至下一项或本机默认。`;
         } else change('removeModel',{provider:id,model:name,voice:speech});
       };
       group.append(remove);
@@ -87,7 +91,7 @@ function vendorChanged() {
   loadBudgets();
   renderNames();
   $('notice').textContent = speech
-    ? id ? '录音会发给所选识别服务，最长 '+(channel?.seconds || 300)+' 秒。试一下只发送合成静音。' : '录音留在本机。识别文字按上方设置发送，继续说话会重新计时。'
+    ? id ? `录音会发给所选识别服务，最长 ${channel?.seconds || 300} 秒。试一下只发送合成静音。` : '录音留在本机。识别文字按上方设置发送，继续说话会重新计时。'
     : id ? '开发时会发送需求、项目源码、测试和诊断。试一下仅发测试问候。' : '输入 /示例 即可在本机制作随手记。';
   if (v?.keyed) $('notice').textContent += ' 同一厂商共用凭据。';
 }
@@ -106,7 +110,7 @@ function budgetHint() {
   const windowSize=context>=1000 && context%1000===0 ? context/1000+'K' : context.toLocaleString();
   hint.textContent=!valid ? '请在各项允许的范围内填写整数。' :
     room<=0 ? '请给输入留出空间，最大输出与思考预算之和必须小于上下文窗口。' :
-    windowSize+' 窗口 · 预留后可输入约 '+room.toLocaleString()+' tokens。接近 90% 时自动整理历史。有的模型上限更低，服务返回 400 时请调小最大输出。';
+    `${windowSize} 窗口 · 预留后可输入约 ${room.toLocaleString()} tokens。接近 90% 时自动整理历史。有的模型上限更低，服务返回 400 时请调小最大输出。`;
 }
 function loadBudgets(reset=false) {
   const id=$('vendor').value, model=$('model').value.trim();
@@ -150,7 +154,7 @@ function probed(r) {
   else if (r.result.models) {
     const list = r.result.models;
     renderNames(list);
-    $('feedback').textContent = '已获取 '+list.length+' 个模型，可在模型名称中搜索。';
+    $('feedback').textContent = `已获取 ${list.length} 个模型，可在模型名称中搜索。`;
   } else $('feedback').textContent = r.result.status;
 }
 $('appSetup').onclick = $('chatTab').onclick = () => settings();

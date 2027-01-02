@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>X</title>
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="main.css">
+  <script src="channel.js" defer></script>
+  <script src="dictation.js" defer></script>
+  <script src="main.js" defer></script>
+  <script src="settings.js" defer></script>
+</head>
+<body>
+<dialog id="askDraft" aria-labelledby="draftTitle">
+  <strong id="draftTitle">The app requests this action</strong>
+  <pre id="draftText"></pre>
+  <form method="dialog" class="row">
+    <button value="discard" autofocus>Discard</button>
+    <button value="approve" class="primary">Approve</button>
+  </form>
+</dialog>
+<main id="window">
+  <header>
+    <button id="mark" aria-label="Open menu or drag to move" aria-expanded="false" aria-controls="menu" title="Menu · Drag to move">
+      <img src="mark.svg" alt="" width="36" height="36">
+    </button>
+    <div id="entry">
+      <textarea id="prompt" rows="1" aria-label="Describe your request" autofocus placeholder="What would you like to build?" spellcheck="false"></textarea>
+      <div id="hearing" hidden><span id="listening">Listening</span><time id="elapsed">0:00</time><div id="wave"></div><button type="button" id="cancelVoice">Cancel</button></div>
+    </div>
+    <button id="action" title="Voice input" aria-label="Voice input">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <g id="mic"><rect x="8.25" y="2" width="7.5" height="12.7" rx="3.75"/><path d="M5 10.5v.6a7 7 0 0 0 14 0v-.6M12 18.2v3.6"/></g>
+        <path id="send" d="M19 5v9H5m5-5-5 5 5 5"/>
+        <rect id="stop" x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>
+      </svg>
+    </button>
+    <div id="appBar" hidden>
+      <details id="appInfo">
+        <summary title="View app info"><strong id="pageName"></strong></summary>
+        <div id="releaseInfo"></div>
+      </details>
+      <button id="returnBase" data-text="/original" hidden>Original</button>
+      <button id="back" title="Agent · F2" aria-label="Agent · F2">F2</button>
+    </div>
+    <div id="caption" role="group" aria-label="Window controls">
+      <button class="icon" id="minimize" data-op="minimize" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12"/></svg>
+      </button>
+      <button class="icon" id="close" data-op="close" title="Close · Alt+F4" aria-label="Close">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg>
+      </button>
+    </div>
+  </header>
+  <section id="surface" hidden>
+    <iframe id="page" title="App" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+    <button id="pageGrip" title="Drag or use arrow keys to resize" aria-label="Resize app"></button>
+  </section>
+  <div id="attachments" hidden></div>
+  <input id="picker" type="file" multiple hidden>
+  <section id="pending" hidden><div class="row"><span id="countdown" role="status"></span><button id="edit">Keep and edit</button></div></section>
+  <section id="menu" aria-label="Menu" hidden>
+    <div class="row"><strong id="identity">X</strong><button data-op="minimize">Minimize</button><button data-op="tray" hidden></button><button data-op="close">Quit</button></div>
+    <div id="commands">
+      <button data-text="/settings">Model settings</button><button data-text="/skills">Skills</button>
+      <button data-text="/connect">Connectors</button><button data-text="/schedule">Scheduled tasks</button>
+      <button data-text="/new">New chat</button><button data-text="/continue">Resume chat</button>
+      <button data-text="/compact">Compact chat</button><button data-text="/memory">Memory</button>
+      <button data-text="/agent">Agent</button><button data-text="/apps">My apps</button>
+      <button data-text="/open-app" title="Open a delivered app">Open app</button><button data-text="/app-folder" title="Open the folder containing finished apps">App folder</button>
+      <button data-text="/launch">Launch app</button><button data-text="/launch-window">Open separately</button><button id="parallelBack" data-text="/original" hidden>Original</button><button data-text="/versions">Versions</button>
+      <button data-text="/plan">Plan progress</button><button data-text="/undo">Undo changes</button>
+      <button data-text="/usage">Usage</button><button data-text="/help">Help</button>
+      <button data-text="/rollback" title="Switch versions and source, keeping current data">Roll back</button><button data-text="/background">Background command</button><button data-text="/jobs">Background jobs</button>
+      <button data-text="/upgrades">Upgrade history</button><button data-text="/restore-backup" title="Review and separately open the source and data saved before the last upgrade">Restore backup</button><button id="openPermissions" hidden>Permissions</button>
+      <details id="examples">
+        <summary>Text project</summary>
+        <button data-text="/text-project">Open project</button><button data-text="/example">Notes example</button>
+        <button data-text="/source">Source</button><button data-text="/build">Build</button>
+        <button data-text="/run">Run</button>
+      </details>
+    </div>
+    <button class="link" id="chooseFile">Add files · Ctrl+O</button>
+    <button class="link" id="appSetup" hidden>Model settings</button>
+    <button class="link" id="toggle" hidden>App · F2</button>
+  </section>
+  <section id="permissions" aria-labelledby="permissionsTitle" hidden>
+    <div class="row"><strong id="permissionsTitle">Local permissions</strong><button id="closePermissions">Done</button></div>
+    <label>Permission type<select id="permissionKind"></select></label>
+    <details id="writeHistory" hidden><summary>Recent writes in this window</summary><pre id="writeReceipts"></pre></details>
+    <p id="permissionMessage" role="status"></p>
+    <div id="permissionCard" hidden>
+      <div class="row"><strong id="permissionApp"></strong><span id="permissionState"></span></div>
+      <dl id="permissionFields"></dl>
+      <div id="permissionReview" hidden>
+        <p>Revoke this local grant? History remains. Sent data cannot be recalled. Check other providers and open resources separately.</p>
+        <div class="row"><button id="keepPermission">Cancel</button><button id="confirmWithdrawal">Confirm revocation</button></div>
+      </div>
+      <div id="permissionActions" class="row">
+        <button id="withdrawPermission">Revoke locally</button>
+        <button id="olderPermission">Previous</button><span id="permissionIndex" class="sub"></span><button id="newerPermission">Next</button>
+      </div>
+    </div>
+    <p class="sub">Only saved approvals for this IDE appear here. Providers still verify access.</p>
+  </section>
+  <form id="vault" autocomplete="off" hidden>
+    <div class="row"><strong id="vaultName"></strong><button id="cancelVault" type="button">Cancel</button></div>
+    <p id="vaultDetail"></p>
+    <label>Key<input id="vaultValue" type="password" autocomplete="new-password" placeholder="Store in system credentials" maxlength="1280"></label>
+    <div class="row"><button id="forgetVault" type="button">Remove key</button><button class="primary" type="submit">Save</button></div>
+  </form>
+  <form id="setup" autocomplete="off" hidden>
+    <div class="row"><strong>Model settings</strong><button type="button" id="cancel">Done</button></div>
+    <div id="languageRow" hidden>
+      <label for="language">Language</label>
+      <select id="language">
+        <option value="auto">Use system language</option>
+        <option value="zh">Chinese</option>
+        <option value="en">English</option>
+      </select>
+      <div class="sub" id="languageHint" role="status">Restart the IDE to apply.</div>
+    </div>
+    <section id="repair" hidden>
+      <p role="alert">Cannot read model settings. Opened offline. Your file and system credentials are intact.</p>
+      <p class="sub">Close the IDE to repair settings.json yourself. Rebuilding keeps a backup in the same folder and resets model and dictation settings.</p>
+      <button type="button" id="rebuild">Back up and reset</button>
+    </section>
+    <div id="modelFields">
+    <div class="tabs" role="group" aria-label="Model type">
+      <button type="button" id="chatTab">Chat</button>
+      <button type="button" id="voiceTab">Speech</button>
+    </div>
+    <div id="using" class="sub"></div>
+    <label><span id="vendorLabel">Provider</span><select id="vendor"></select></label>
+    <div id="custom" hidden>
+      <label>Provider name<input id="customName" maxlength="64"></label>
+      <label>Endpoint<input id="base" type="url" placeholder="https://example.com/v1"></label>
+      <label id="kindRow">API format<select id="kind"><option value="openai">OpenAI compatible</option><option value="anthropic">Claude compatible</option></select></label>
+    </div>
+    <div id="destination" class="sub"></div>
+    <div id="remote">
+      <label id="keyRow">API key<input type="password" id="secret" autocomplete="new-password" placeholder="Leave blank to keep saved credentials"></label>
+      <div class="row"><label for="model">Model name</label><button type="button" id="fetchModels">Get list</button></div>
+      <input id="model" list="choices" maxlength="256" placeholder="Choose or enter a model name" autocomplete="off" spellcheck="false">
+      <datalist id="choices"></datalist>
+      <div id="saved"></div>
+      <section id="budgets" aria-label="Model limits" hidden>
+        <div class="row"><strong>Context and output <small>tokens</small></strong><button type="button" id="budgetReset">Reset</button></div>
+        <div class="limits">
+          <label>Context window<input id="contextLimit" type="number" min="1024" max="10000000" step="1" inputmode="numeric" aria-describedby="budgetHint"></label>
+          <label>Max output<input id="outputLimit" type="number" min="1" max="1048576" step="1" inputmode="numeric" aria-describedby="budgetHint"></label>
+          <label id="thinkingRow">Reasoning budget<input id="thinkingLimit" type="number" min="128" max="32768" step="1" inputmode="numeric" aria-describedby="budgetHint"></label>
+        </div>
+        <div id="budgetHint" class="sub" aria-live="polite"></div>
+      </section>
+      <label id="effortRow">Reasoning depth<select id="effort">
+        <option value="">Model default</option><option value="low">Low</option><option value="medium">Medium</option>
+        <option value="high">High</option><option value="xhigh">Very high</option><option value="max">Maximum</option>
+      </select></label>
+    </div>
+    <label id="pauseRow">When to send<select id="pause">
+      <option value="3">After 3s · Quick</option><option value="5">After 5s · Standard</option>
+      <option value="8">After 8s · Relaxed</option><option value="0">Stop and confirm manually</option>
+    </select></label>
+    <p id="notice" class="sub"></p>
+    <div class="row"><button type="button" id="forget">Remove provider</button><button type="button" id="probe">Try</button><button class="primary" id="save">Save and use</button></div>
+    </div>
+    <div id="formError" role="alert"></div><div id="feedback" role="status"></div>
+  </form>
+  <section id="activity" role="status" hidden>
+    <img src="motion.svg" width="34" height="34" alt="">
+    <div><strong id="phase"></strong><div id="task" class="sub"></div></div>
+    <svg viewBox="0 0 88 32" aria-hidden="true"><path d="M1 7C46 7 38 26 87 26M1 12C46 12 38 31 87 31"/><path d="M1 26C46 26 38 7 87 7M1 21C46 21 38 2 87 2"/></svg>
+  </section>
+  <section id="dialogue" aria-labelledby="dialogueTitle" hidden>
+    <strong id="dialogueTitle"></strong>
+    <pre id="dialogueBody" tabindex="0" role="status"></pre>
+    <div id="dialogueHint" class="sub"></div>
+    <div id="dialogueActions" role="group" aria-label="Answer"></div>
+  </section>
+  <section id="result" hidden>
+    <div class="row"><strong id="heading"></strong><span id="contextMeter" class="sub" hidden></span><button id="refreshResidents" data-text="/jobs" hidden>Refresh</button><button id="copy">Copy</button><button id="dismiss">Collapse</button></div>
+    <div id="residentBoard" hidden>
+      <div class="sub">Current project and model · Output stays local</div>
+      <div id="residentList" role="list" aria-label="Background jobs"></div>
+    </div>
+    <pre id="report" tabindex="0" role="status"></pre>
+    <details id="listingDetails" hidden><summary>View grant details</summary><pre id="listingFacts"></pre></details>
+    <div id="review" hidden><label id="treeCheck" hidden><input type="checkbox" id="allowTree">Include subfolders</label><button id="reviewTree" hidden>Review folder grant</button><button id="rememberListing" hidden>Allow 7 days</button><button id="approveAction" class="primary" data-text="" disabled>Confirm</button><button data-text="/cancel">Cancel</button></div>
+  </section>
+  <svg class="threads" viewBox="0 0 460 20" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="blue"><stop stop-color="#3643ff" stop-opacity="0"/><stop offset=".333" stop-color="#7b8dff" stop-opacity=".4"/><stop offset=".667" stop-color="#3643ff" stop-opacity=".85"/><stop offset="1" stop-color="#6274ff" stop-opacity=".18"/></linearGradient>
+      <linearGradient id="cyan"><stop stop-color="#00aec8" stop-opacity="0"/><stop offset=".333" stop-color="#58d9f4" stop-opacity=".6"/><stop offset=".667" stop-color="#04bace" stop-opacity=".94"/><stop offset="1" stop-color="#20cfff" stop-opacity=".24"/></linearGradient>
+      <g id="strands" fill="none">
+        <path d="M37 14C130 3 178 32 265 15S366 29 480 10" stroke="url(#blue)" stroke-width="2.15"/>
+        <path d="M10 19C150 29 191 0 280 17S369 -6 477 21" stroke="url(#cyan)" stroke-width="1.95"/>
+      </g>
+    </defs>
+    <use href="#strands"/><use href="#strands" y="3"/>
+  </svg>
+</main>
+</body>
+</html>

@@ -357,6 +357,65 @@ const SITE_ROOT: Site = Site {
     frame: include_str!("../ui/frame.js"),
 };
 
+const SITE_EN: Site = Site {
+    origin: HOME,
+    files: &[
+        (
+            "channel.js",
+            "text/javascript",
+            include_bytes!("../ui/en/channel.js"),
+        ),
+        ("", "text/html", include_bytes!("../ui/en/index.html")),
+        ("main.css", "text/css", include_bytes!("../ui/en/main.css")),
+        (
+            "dictation.js",
+            "text/javascript",
+            include_bytes!("../ui/en/dictation.js"),
+        ),
+        (
+            "main.js",
+            "text/javascript",
+            include_bytes!("../ui/en/main.js"),
+        ),
+        (
+            "settings.js",
+            "text/javascript",
+            include_bytes!("../ui/en/settings.js"),
+        ),
+        ("mark.svg", "image/svg+xml", include_bytes!("../mark.svg")),
+        (
+            "motion.svg",
+            "image/svg+xml",
+            include_bytes!("../motion.svg"),
+        ),
+    ],
+    frame: include_str!("../ui/en/frame.js"),
+};
+
+fn root_site(english: bool) -> &'static Site {
+    if english { &SITE_EN } else { &SITE_ROOT }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_page_selection() {
+        let home = tempfile::tempdir().unwrap();
+        let site = |name: &str| {
+            std::fs::write(home.path().join("language.json"), json!({"language": name}).to_string()).unwrap();
+            let use_en = crate::language::test_start(home.path());
+            let site = root_site(use_en);
+            let data = site.files.iter().find(|item| item.0.is_empty()).unwrap().2;
+            std::str::from_utf8(data).unwrap()
+        };
+        assert!(site("zh").contains("lang=\"zh-CN\""));
+        assert!(site("en").contains(if crate::language::ENGLISH { "lang=\"en\"" } else { "lang=\"zh-CN\"" }));
+        assert!(site("en").contains("id=\"languageRow\" hidden"));
+    }
+}
+
 unsafe fn connect(
     h: HWND,
     env: &ICoreWebView2Environment,
@@ -364,7 +423,8 @@ unsafe fn connect(
     tx: Sender<Value>,
 ) -> windows::core::Result<()> {
     let web = c.CoreWebView2()?;
-    SITE_ROOT.bind(env, &web,
+    let site = root_site(crate::language::english());
+    site.bind(env, &web,
         |name|PAGES.with_borrow(|assets| assets[name].as_str().unwrap_or("").to_owned()),
         move |a, raw| {
             let Ok(v) = serde_json::from_str::<Value>(&raw) else { return Ok(()) };
@@ -373,6 +433,7 @@ unsafe fn connect(
                 "raise" => stage::raise(),
                 "tuck" => stage::tuck(),
                 "working" => stage::working(v["on"] == true),
+                "saveLanguage" => post(crate::language::message(Some(&v["language"]))),
                 "files" => {
                     let paths = x_window_host::file_paths(a, 16)?;
                     post(json!({"event":"files","paths":paths}));
@@ -397,6 +458,7 @@ unsafe fn connect(
                 | "stop" | "save" | "permissions" | "rememberListing" | "resume"
                 | "rebuildSettings" | "dictation" => {
                     let request = if v["op"] == "init" {
+                        post(crate::language::message(None));
                         json!({"op":"init", "tray":tray::available()})
                     } else {
                         v

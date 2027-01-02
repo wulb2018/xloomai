@@ -71,6 +71,24 @@ const SITE_ROOT: Site = Site {
     frame: include_str!("../../ui/frame.js"),
 };
 
+const SITE_EN: Site = Site {
+    origin: SITE,
+    files: &[
+        (
+            "channel.js",
+            "text/javascript",
+            include_bytes!("../../ui/en/channel.js"),
+        ),
+        ("", "text/html", include_bytes!("../../ui/en/preview.html")),
+        (
+            "preview.js",
+            "text/javascript",
+            include_bytes!("../../ui/en/preview.js"),
+        ),
+    ],
+    frame: include_str!("../../ui/en/frame.js"),
+};
+
 unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_DESTROY => {
@@ -97,7 +115,8 @@ unsafe fn attach(
     assets: Value,
 ) -> windows::core::Result<()> {
     let web = c.CoreWebView2()?;
-    SITE_ROOT.bind(
+    let site = if crate::language::english() { &SITE_EN } else { &SITE_ROOT };
+    site.bind(
         env,
         &web,
         move |name| assets[name].as_str().unwrap_or("").to_owned(),
