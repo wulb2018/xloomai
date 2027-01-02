@@ -948,7 +948,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                     return Some(format!("`{}` has the private field `{field}`", id.name));
                 }
                 // 显示名省略模块，不能拿来区分同名类型或泛型实参。
-                if seen.contains(t) {
+                if seen.contains(t) || self.oversized_type(t) || self.unfolds(t).is_some() {
                     return None;
                 }
                 seen.push(t.clone());
@@ -962,46 +962,6 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             _ => None,
         }
-    }
-
-    /// `t` 的值里面是不是直接放着一个 `id` 的值。`List`、`Map` 的内容放在别处，不算。
-    fn holds(&mut self, t: &Ty, id: &TypeId, seen: &mut Vec<Ty>) -> bool {
-        let inner: Vec<Ty> = match t {
-            Ty::Opt(x) | Ty::Preview(x) => vec![(**x).clone()],
-            Ty::Res(a, b) => vec![(**a).clone(), (**b).clone()],
-            Ty::Union(ms) => ms.clone(),
-            Ty::Adt(i, _) if i == id => return true,
-            Ty::Adt(i, args) => {
-                // 泛型每一层都换一种参数时没有尽头；这种类型在检查它自己的时候会报错。
-                if seen.len() > 100 || seen.contains(t) {
-                    return false;
-                }
-                seen.push(t.clone());
-                match self.adt_kind(i) {
-                    Some(DefKind::Record) => self.record_fields(i, args).unwrap_or_default().into_iter().map(|(_, x)| x).collect(),
-                    Some(DefKind::Choice) => self.variants(i, args).unwrap_or_default().into_iter().flat_map(|(_, fs)| fs.unwrap_or_default()).map(|(_, x)| x).collect(),
-                    Some(DefKind::Distinct) => self.distinct_base(i).into_iter().collect(),
-                    _ => Vec::new(),
-                }
-            }
-            _ => return false,
-        };
-        inner.iter().any(|x| self.holds(x, id, seen))
-    }
-
-    /// 记录、选择的一个字段，或者区分类型的底层类型，直接放着正在声明的类型自己：这样的值没有尽头。报了错返回真。
-    fn endless(&mut self, name: &Ident, part: Option<&Ident>, t: &Ty, pos: Pos) -> bool {
-        let id = TypeId { m: self.m, name: name.name.clone() };
-        if !self.holds(t, &id, &mut Vec::new()) {
-            return false;
-        }
-        if self.uninhabited(name, part, pos) { return true }
-        let what = part.map_or("it".to_string(), |p| format!("`{}`", p.name));
-        self.report(
-            diag("X0326", pos, format!("`{}` contains another `{}`, so a value would never end", name.name, name.name))
-                .hint(format!("make {what} a list, such as `List[{}]`: an empty list when there is none, one item when there is one", name.name)),
-        );
-        true
     }
 
     /// 工具的参数和结果：在 [`Self::json_bad`] 之外，还不能含 `std.json` 的 `Value`。宿主按类型表编码，不认识它（agent.md 第 2 节）。
@@ -1084,7 +1044,7 @@ impl<'c, 'w> Fx<'c, 'w> {
             Ty::Map(k, v) | Ty::Res(k, v) => self.wire_bad(k, seen, used).or_else(|| self.wire_bad(v, seen, used)),
             Ty::Union(ms) => ms.iter().find_map(|m| self.wire_bad(m, seen, used)),
             Ty::Adt(id, args) => {
-                if seen.contains(t) {
+                if seen.contains(t) || self.oversized_type(t) || self.unfolds(t).is_some() {
                     return None;
                 }
                 seen.push(t.clone());
@@ -1560,7 +1520,6 @@ impl<'c, 'w> Fx<'c, 'w> {
             ItemKind::Record(r) => {
                 let g: Vec<String> = r.generics.iter().map(|g| g.name.name.clone()).collect();
                 let mut parts = Vec::new();
-                let mut endless = false;
                 for fl in &r.fields {
                     let t = self.conv(self.f, &fl.ty, &g, true);
                     if let Some(value) = &fl.default {
@@ -1585,33 +1544,24 @@ impl<'c, 'w> Fx<'c, 'w> {
                             self.check(value, &t);
                         }
                     }
-                    endless |= self.endless(&r.name, Some(&fl.name), &t, fl.ty.pos);
                     parts.push(t);
                 }
-                if !endless {
-                    self.fit_declared(&r.name, &parts);
-                }
+                self.fit_declared(&r.name, &parts, r.fields.first().map(|f| &f.name));
             }
             ItemKind::Choice(c) => {
                 let g: Vec<String> = c.generics.iter().map(|g| g.name.name.clone()).collect();
                 let mut parts = Vec::new();
-                let mut endless = false;
                 for v in &c.variants {
                     for p in v.fields.iter().flatten() {
                         let t = self.conv(self.f, &p.ty, &g, true);
-                        endless |= self.endless(&c.name, Some(&p.name), &t, p.ty.pos);
                         parts.push(t);
                     }
                 }
-                if !endless {
-                    self.fit_declared(&c.name, &parts);
-                }
+                self.fit_declared(&c.name, &parts, c.variants.iter().flat_map(|v| v.fields.iter().flatten()).next().map(|p| &p.name));
             }
             ItemKind::Distinct(d) => {
                 let t = self.conv(self.f, &d.ty, &[], true);
-                if !self.endless(&d.name, None, &t, d.ty.pos) {
-                    self.fit_declared(&d.name, &[t]);
-                }
+                self.fit_declared(&d.name, &[t], None);
             }
             ItemKind::Membrane(mb) => self.membrane_decl(mb),
             ItemKind::Fn(fd) => self.fn_decl(fd, false),
@@ -5461,21 +5411,30 @@ mod tests {
         assert_eq!(codes("doubling_ring", &ring), ["X0326"; 150]);
     }
 
-    /// 值里面直接放着自己的类型没有尽头。以前通过了检查，编译时栈溢出。
+    /// 有终止分支且布局有限的递归值才能通过。
     #[test]
     fn types_that_hold_themselves() {
-        let bad = [
+        let good = [
             "record A {\n    b: Option[A]\n}\n",
             "choice Expr {\n    num(v: I64)\n    add(a: List[Expr], b: Expr)\n}\n",
+        ];
+        for (i, text) in good.iter().enumerate() {
+            assert!(codes(&format!("recursive_{i}"), text).is_empty(), "{text}");
+        }
+        let bad = [
+            "record Node {\n    next: Node\n}\nrecord Uses {\n    bad: Node\n}\n",
+            "choice Loop {\n    a(next: Loop)\n    b(other: Loop)\n}\n",
             "record Box[T] {\n    v: T\n}\n\nrecord C {\n    c: Box[Box[C]]\n}\n",
-            "record Deep[T] {\n    d: Result[Deep[List[T]], String]\n}\n\nrecord Uses {\n    d: Deep[I64]\n}\n",
+
             "distinct D = Option[D]\n",
         ];
         for (i, text) in bad.iter().enumerate() {
             assert_eq!(codes(&format!("endless_{i}"), text), ["X0326"], "{text}");
         }
         let pair = "record A {\n    b: Option[B]\n}\n\nrecord B {\n    a: A\n}\n";
-        assert_eq!(codes("endless_pair", pair), ["X0326"; 2]);
+        assert!(codes("endless_pair", pair).is_empty());
+        let deep = "record Deep[T] {\n    d: Result[Deep[List[T]], String]\n}\n\nrecord Uses {\n    d: Deep[I64]\n}\n";
+        assert_eq!(codes("growing", deep), ["X0329"]);
         let good = "record Tree {\n    kids: List[Tree]\n    named: Map[String, Tree]\n    pair: Pair[Pair[I64]]\n}\n\nrecord Pair[T] {\n    a: T\n    b: Option[T]\n}\n";
         assert!(codes("endless_good", good).is_empty());
     }

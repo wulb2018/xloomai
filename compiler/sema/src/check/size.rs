@@ -430,7 +430,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     pub(super) fn uninhabited(&mut self, name: &Ident, part: Option<&Ident>, pos: Pos) -> bool {
         let id = TypeId { m: self.m, name: name.name.clone() };
         let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
-        if self.unfolds(&t).is_some() || !self.boxed(&t) { return false }
+        if !self.boxed(&t) { return false }
         let mut make = std::mem::take(&mut self.cx.sizes.borrow_mut().make);
         let ok = make.solve(self, &t);
         self.cx.sizes.borrow_mut().make = make;
@@ -449,17 +449,10 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 声明的记录、选择、区分类型，不看类型参数会是什么。`parts`：各个字段的类型。
-    pub(super) fn fit_declared(&mut self, name: &Ident, parts: &[Ty]) {
+    pub(super) fn fit_declared(&mut self, name: &Ident, parts: &[Ty], field: Option<&Ident>) {
         let id = TypeId { m: self.m, name: name.name.clone() };
         let t = Ty::Adt(id.clone(), self.adt_generics(&id).into_iter().map(Ty::Param).collect());
-        let big = self.too_big(&t);
-        if self.uninhabited(name, None, name.pos) { return }
-        if self.boxed(&t) || self.cx.sizes.borrow().rings.contains(&id) {
-            // 绕的圈太大，`endless` 没有找到底。
-            self.report(
-                diag("X0326", name.pos, format!("a value of `{}` contains itself in a circle, so it would never end", name.name)).hint("make one of them a list, such as `List[T]`"),
-            );
-        } else if let Some(again) = self.unfolds(&t) {
+        if let Some(again) = self.unfolds(&t) {
             if again {
                 self.report(
                     diag("X0329", name.pos, format!("`{}` uses itself with a longer type argument each time, so the types it needs never end", name.name))
@@ -474,7 +467,13 @@ impl<'c, 'w> Fx<'c, 'w> {
                     self.report(diag("X0329", name.pos, too_long(&format!("a type used in `{}`", name.name))).hint(NAMED));
                 }
             }
-        } else if big && !parts.iter().any(|p| self.too_big(p)) {
+            return;
+        }
+        let big = self.too_big(&t);
+        if self.cx.sizes.borrow().rings.contains(&id) {
+            self.report(diag("X0326", name.pos, format!("`{}` contains another `{}`, so a value would never end", name.name, name.name))
+                .hint("make one of them a list, such as `List[T]`"));
+        } else if !self.uninhabited(name, field, name.pos) && big && !parts.iter().any(|p| self.too_big(p)) {
             let why = self.size(&t).why();
             self.report(diag("X0329", name.pos, format!("`{}` {why}", name.name)).hint(SMALLER));
         }
@@ -482,7 +481,7 @@ impl<'c, 'w> Fx<'c, 'w> {
 
     /// 泛型的记录、选择里用到的类型（`List`、`Map` 里面的也算）是不是会变得太长：`next: List[Node[List[T]]]`。
     /// 会的时候，返回里面是不是又用到它自己。
-    fn unfolds(&mut self, t: &Ty) -> Option<bool> {
+    pub(super) fn unfolds(&mut self, t: &Ty) -> Option<bool> {
         let mut seen: HashSet<Ty> = HashSet::new();
         let t0 = t;
         let mut todo = if matches!(t, Ty::Adt(_, args) if !args.is_empty()) { vec![t.clone()] } else { Vec::new() };

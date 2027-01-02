@@ -253,9 +253,9 @@ record Box {
 }
 ```
 
-## X0326  A value contains itself directly
+## X0326  No finite value can be built
 
-Every value must have a finite size. Put recursive children in a list so the parent stores a fixed-size list handle.
+A Box with a required child needs another Box before you can make the first one. Use an optional child so the last Box can hold `none`, a list that can be empty, or a choice with a base case. Recursive distinct types need a record or choice to give the cycle a finite layout.
 
 ```x error X0326
 record Box {
@@ -265,7 +265,7 @@ record Box {
 
 ```x
 record Box {
-    children: List[Box]
+    child: Option[Box]
 }
 ```
 

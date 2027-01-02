@@ -129,6 +129,7 @@ impl Walker {
             let job = self.jobs[cases.len()].clone();
             let block = fl.b.blk("kind");
             cases.push((cases.len() as i128, block));
+            fl.b.pin(block);
             fl.b.switch_to(block);
             if job.1 > 0 {
                 let rest = fl.b.icmp(IntCC::Sgt, n, one);
@@ -148,6 +149,7 @@ impl Walker {
         fl.b.set_entry_switch(pop, k, end, &cases);
         fl.b.switch_to(end);
         fl.b.op0(Op::Host(Host::Free { owner: self.tmp, ptr: data }));
+        fl.b.ret(&[]);
     }
 
     fn value(&mut self, fl: &mut Fl, ty: &Ty, a: Value, b: Value) {
