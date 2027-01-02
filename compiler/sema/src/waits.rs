@@ -36,6 +36,8 @@ struct Facts {
     callees: Vec<FnKey>,
     /// 往前执行时直接改了线的哪些字段、调用了哪些函数：撤销的代码（`backward`、`undo`、补偿）里的不算。
     fields: BTreeSet<String>,
+    /// 初值检查要计入读取、写入和撤销路径，不能直接用 fields。
+    used: BTreeSet<String>,
     ahead: Vec<FnKey>,
 }
 
@@ -291,6 +293,13 @@ impl<'a> Scan<'a> {
     }
 
     fn scan_expr(&mut self, e: &Expr, replace: bool) {
+        if let Some(crate::typed::Ref::Member(n)) = self.typed.refs.get(&key(e)) {
+            self.facts.used.insert(n.clone());
+        } else if let ExprKind::Field { base, name } = &e.kind {
+            if matches!(self.typed.ty(&**base), Ty::Strand(_)) {
+                self.facts.used.insert(name.name.clone());
+            }
+        }
         if self.typed.field_writes.contains(&key(e)) || self.typed.local_writes.contains(&key(e)) {
             self.names.extend(field_of(e).map(str::to_string));
             if !replace || self.typed.field_writes.contains(&key(e)) {
@@ -299,6 +308,7 @@ impl<'a> Scan<'a> {
         }
         if self.typed.field_writes.contains(&key(e)) {
             self.facts.writes |= self.lambda == 0;
+            self.facts.used.extend(field_of(e).map(str::to_owned));
             if let Some(path) = path_of(e) {
                 self.touched.writes.push(Write { path, record: false, back: self.back });
                 self.places.push(self.typed.ty(e));
@@ -545,7 +555,10 @@ impl Changes {
 
 /// 线的每个成员可能改到的字段：自己改的，加上直接、间接调用的成员改的。
 pub fn changes(touched: &HashMap<FnKey, Touched>) -> HashMap<FnKey, BTreeSet<String>> {
-    let mut out: HashMap<FnKey, BTreeSet<String>> = touched.iter().map(|(k, t)| (*k, t.writes.iter().filter_map(|w| w.path.first().cloned()).collect())).collect();
+    transitive(touched, touched.iter().map(|(k, t)| (*k, t.writes.iter().filter_map(|w| w.path.first().cloned()).collect())).collect())
+}
+
+fn transitive(touched: &HashMap<FnKey, Touched>, mut out: HashMap<FnKey, BTreeSet<String>>) -> HashMap<FnKey, BTreeSet<String>> {
     loop {
         let mut grown = false;
         for (k, t) in touched {
@@ -562,6 +575,8 @@ pub fn changes(touched: &HashMap<FnKey, Touched>) -> HashMap<FnKey, BTreeSet<Str
 }
 
 pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
+    let mut used = HashMap::new();
+    let mut initializers = Vec::new();
     let mut touched: HashMap<FnKey, Touched> = HashMap::new();
     let mut facts: HashMap<FnKey, Facts> = HashMap::new();
     let mut sites: Vec<(FileId, Pos, Site)> = Vec::new();
@@ -605,6 +620,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
                 ItemKind::Const(c) => sc.expr(&c.value),
                 ItemKind::Record(r) => r.fields.iter().filter_map(|f| f.default.as_ref()).for_each(|v| sc.expr(v)),
                 ItemKind::Strand(s) => {
+                    let mut fields = Vec::new();
                     for (mi, m) in s.members.iter().enumerate() {
                         let mut ms = Scan::new(typed, f, Some(i));
                         let k = FnKey::Member { file: f, strand: i, member: mi };
@@ -634,10 +650,12 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
                             }
                             MemberKind::Var(v) => {
                                 ms.expr(&v.init);
+                                fields.push((k, &v.name.name, v.init.pos));
                                 false
                             }
                             MemberKind::Keep(v) => {
                                 ms.expr(&v.init);
+                                fields.push((k, &v.name.name, v.init.pos));
                                 false
                             }
                             MemberKind::Const(c) => {
@@ -663,11 +681,13 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
                         for (wr, t) in ms.touched.writes.iter_mut().zip(&ms.places) {
                             wr.record = is_record(w, t);
                         }
+                        used.insert(k, std::mem::take(&mut ms.facts.used));
                         touched.insert(k, std::mem::take(&mut ms.touched));
                         if mine {
                             facts.insert(k, ms.facts);
                         }
                     }
+                    initializers.push((f, fields));
                 }
                 _ => {}
             }
@@ -689,6 +709,26 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
     let replaces = closure(&facts, |fx| fx.replaces);
 
     let mut diags = Vec::new();
+    // 初值按声明次序求值。局部同名的读取没有 Ref::Member，显式 self 则按接收者类型判断。
+    let all = transitive(&touched, used);
+    for (file, fields) in initializers {
+        let order: HashMap<_, _> = fields.iter().enumerate().map(|(i, &(_, name, _))| (name, i)).collect();
+        for (i, &(k, name, pos)) in fields.iter().enumerate() {
+            for later in &all[&k] {
+                if !order.get(later).is_some_and(|&j| j >= i) {
+                    continue;
+                }
+                let via = touched[&k].calls.iter().find(|(f, _)| all.get(f).is_some_and(|s| s.contains(later)));
+                let msg = if let Some(&(f, _)) = via {
+                    format!("the initial value of `{name}` uses `{later}` through `{}`, and `{later}` has no value yet", fn_name(w, f))
+                } else {
+                    format!("the initial value of `{name}` uses `{later}`, which has no value yet")
+                };
+                let hint = if name == later { String::new() } else { format!("declare `{later}` before `{name}`, or ") };
+                diags.push((file, Diag::new("X0332", pos.line, pos.col, msg).hint(format!("{hint}set `{name}` in `weave`"))));
+            }
+        }
+    }
     for (f, pos, site) in sites {
         let msg = match site {
             Site::Moving(k, end, fallback) => {
@@ -848,6 +888,34 @@ strand Main @1 {
 
     fn one(body: &str, code: &str, line: u32) {
         assert_eq!(check(body), [(code.to_string(), line)], "{body}");
+    }
+
+    #[test]
+    fn initializers_use_only_earlier_fields() {
+        for body in [
+            "    var a: I64 = b\n    keep b: I64 = 1",
+            "    var a: I64 = a",
+            "    keep a: I64 = calc()\n    var b: I64 = 1\n    fn calc() -> I64 {\n        return fetch()\n    }\n    fn fetch() -> I64 {\n        return b\n    }",
+            "    var a: I64 = calc()\n    var b: I64 = 1\n    fn calc() -> I64 {\n        set b = 2\n        return 1\n    }",
+        ] {
+            one(body, "X0332", 1);
+        }
+        assert_eq!(check("    var b: I64 = 1\n    var a: I64 = b"), []);
+        // 线内同名由名字检查单独报 X0173，不能把参数误认为未初始化字段。
+        one("    var a: I64 = calc(b: 2)\n    var b: I64 = 1\n    fn calc(b: I64) -> I64 {\n        return b\n    }", "X0173", 3);
+        one(r#"    var a: I64 = calc()
+    var b: I64 = 1
+    fn calc() -> I64 {
+        return do change()
+    }
+    act change() -> I64 {
+        forward {
+            return 1
+        }
+        backward(old) {
+            set b = old
+        }
+    }"#, "X0332", 1);
     }
 
     /// 能写的地方：工具、函数、循环；`during` 外面用可选依赖的键不报 X0451。

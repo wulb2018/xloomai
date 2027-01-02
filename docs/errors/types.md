@@ -355,6 +355,26 @@ fn get(n: I64) -> I64 {
 }
 ```
 
+## X0332  Field used before initialization
+
+A strand sets each field in declaration order. An initializer and the functions it calls can only use earlier fields. Move the field you need above the one that uses it, or set the dependent value in `weave`.
+
+```x error X0332
+/// Counts.
+strand Counts @1 {
+    var total: I64 = start
+    var start: I64 = 3
+}
+```
+
+```x
+/// Counts.
+strand Counts @1 {
+    var start: I64 = 3
+    var total: I64 = start
+}
+```
+
 ## X0340  A path returns no value
 
 Every path through a function with a result must return a value or leave by another supported exit. Supply a fallback after a conditional return.
