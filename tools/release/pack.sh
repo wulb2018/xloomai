@@ -61,6 +61,10 @@ wslpath_of() {
 }
 
 main() {
+    local linux_bin=
+    if [[ -n ${X_LINUX_BIN:-} ]]; then
+        linux_bin=$(realpath -e "$X_LINUX_BIN")
+    fi
     cd "$(dirname "$0")/../.."
     local ref=HEAD label=
     if [[ $# == 2 && $1 == --commit ]]; then ref=$2
@@ -85,6 +89,9 @@ main() {
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+[-.a-zA-Z0-9]*$ ]]
     local win=x-$version-windows-x64 lin=x-$version-linux-x64 ide=x-ide-$version-windows-x64 name
     rustc -V > "$stage/windows.rustc"
+    if [[ -n $linux_bin ]]; then
+        python -X utf8 tools/release/linux_package.py check "$linux_bin" "$commit"
+    fi
     intellij
     build_windows
     for name in "$win" "$lin"; do
@@ -105,8 +112,12 @@ main() {
     for name in "$win" "$ide"; do
         (cd "$stage" && /c/Windows/System32/tar.exe -a -cf "out/$name.zip" "$name")
     done
-    MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash -l "$(wslpath_of tools/release/linux.sh)" \
-        "$(wslpath_of "$stage")" "$lin" "$(wslpath_of "$out")"
+    if [[ -z $linux_bin ]]; then
+        MSYS_NO_PATHCONV=1 wsl.exe -d "${X_WSL:-Ubuntu}" -e bash -l "$(wslpath_of tools/release/linux.sh)" \
+            "$(wslpath_of "$stage/source.tar")" "$commit" "$(wslpath_of "$stage")"
+        linux_bin="$stage/linux-bin.tar"
+    fi
+    python -X utf8 tools/release/linux_package.py pack "$linux_bin" "$commit" "$stage/$lin" "$out/$lin.tar.gz"
     cd "$repo"
     python -X utf8 tools/release/batch.py create "$out" "$commit"
     local batch=${label:-${commit:0:12}-${stage##*.}}

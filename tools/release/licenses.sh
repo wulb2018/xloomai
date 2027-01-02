@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 写包里的 licenses/：程序里用到的第三方代码、各自的许可证和原文。由 pack.sh、linux.sh 运行。
+# 写包里的 licenses/：程序里用到的第三方代码、各自的许可证和原文。由 pack.sh、linux-build.sh 运行。
 #
 #   bash tools/release/licenses.sh <仓库> <包的目录> <编译目标> [desktop]
 #
@@ -71,6 +71,12 @@ if [[ ${4:-} == desktop ]]; then
         { echo 'review the webview2-com-sys version used by the IDE and the Microsoft SDK license' >&2; exit 1; }
     echo 'Microsoft WebView2 SDK|1.0.3800.47|BSD-3-Clause|https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47/License' >> "$work/list"
     supplement sdk microsoft-webview2-sdk.txt 9995174528dba139ca753d02d8667dbec49f65ab17e65c643a914f2b58cfb4a2 >> "$work/dirs"
+fi
+
+# 静态编入的 OpenSSL 另列一行，许可原文和其他库一起去重。
+if [[ -n ${X_OPENSSL:-} ]]; then
+    echo 'OpenSSL|3.5.10|Apache-2.0|https://openssl-library.org/' >> "$work/list"
+    printf '%s\n' "$X_OPENSSL" >> "$work/dirs"
 fi
 
 # 各个依赖里的许可证文件：依赖|目录|文件。

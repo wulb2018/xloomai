@@ -45,7 +45,7 @@ ${windows ? `1. 把整个文件夹放到一个固定的地方，例如 \`C:\\x-l
 
 程序没有签名，第一次运行时 Windows 可能会提示“未知的发布者”。
 
-已在 Windows 11 x64 上测试。Windows 10 x64 应该可以，没有测过。` : `1. 把整个文件夹放到一个固定的地方，例如 \`~/x-lang\`，里面直接就是 \`x\`。
+需要 Windows 10 1809 以上（64 位）。已在 Windows 11 上测试，Windows 10 没有测过。` : `1. 把整个文件夹放到一个固定的地方，例如 \`~/x-lang\`，里面直接就是 \`x\`。
 2. 把它加进 PATH。在 \`~/.bashrc\`（用 zsh 的话是 \`~/.zshrc\`）末尾加一行：
 
 \`\`\`bash
@@ -54,7 +54,7 @@ export PATH="$HOME/x-lang:$PATH"
 
 3. 重新打开终端。
 
-已在 Ubuntu 26.04 x86_64（WSL 2）上测试。需要 glibc 2.34 或更新版本和 OpenSSL 3。满足这些条件的其他发行版应该可以，没有测过。查看 glibc 的版本：\`ldd --version\`。Alpine 不行。`}
+需要 x86_64、内核 4.18 以上、glibc 2.28 以上，相当于 RHEL 8、Debian 10、Ubuntu 20.04 和以后的版本。不用另装 OpenSSL。查看 glibc 的版本：\`ldd --version\`。Alpine 不行。`}
 
 三个程序要放在同一个文件夹里：\`x\` 检查、测试、编译，\`xhost\` 运行，\`xtest\` 由 \`x test\` 使用。
 

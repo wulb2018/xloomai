@@ -21,8 +21,8 @@ def observe(base):
     for name, old, new, reason in [
         ("locked", "const answer = join(worker)",
          "const mutex = mutex_new(0)\n    const guard_before = lock(mutex)\n"
-         "    const answer = join(worker)\n    unlock(guard_before)", "持锁不得启动或等待线程"),
-        ("order", "order: release_order", "order: acquire", "atomic_store 的类型、生命周期或操作选项不合法"),
+         "    const answer = join(worker)\n    unlock(guard_before)", "a thread cannot be started or waited for while a lock is held"),
+        ("order", "order: release_order", "order: acquire", "the type, lifetime or options of atomic_store are not valid"),
     ]:
         path = base / (name + ".x")
         path.write_text(source.replace(old, new), encoding="utf8")
