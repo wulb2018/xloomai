@@ -19,7 +19,7 @@
 工具：
 
 - Linux x86_64 安装包最低要求调整为内核 4.18、glibc 2.28，内置 OpenSSL。Windows x64 安装包最低要求为 Windows 10 1809 或 Windows Server 2019。
-- 命令行程序能做成一个文件：`x build 目录 --exe 文件`。发给别人就能运行，对方不用装 X。现在只能在 Windows 上做。
+- 命令行程序能做成一个文件：`x build 目录 --exe 文件`。发给别人就能运行，对方不用装 X。Windows 和 Linux 都可以做，生成的文件在同一系统和处理器架构上运行。
 
 - 栈快用完时报 `stack overflow`，不再报成非法指令。
 - 报错、提示、用法说明和 `x new` 生成的文字都改成英文。编号、`--json` 的字段名和退出码不变。

@@ -138,6 +138,12 @@ Pass only the permissions the program needs to `x build`. They are fixed in the 
 - The file is unsigned. Windows may show “Unknown publisher” the first time a downloaded program runs. You can sign the finished file with your own certificate using `signtool sign /fd SHA256 …`.
 - Images are stored uncompressed and run without extraction to reduce false alarms. If antivirus software flags the program in error, submit the sample to the vendor for review.
 
+A file made on Linux runs only on Linux:
+
+- A downloaded file is not executable yet. Run `chmod +x FILE` first.
+- Do not run `strip` on it, and do not remove its read permission. The program could no longer find what it carries and would behave as a plain `xhost`.
+- The disk it is on must not be mounted with `noexec`. A read-only directory is fine.
+
 ## On two machines
 
 A strand can use a strand on another machine with exactly the same code as a local one. Just add `remote` to the interface:
