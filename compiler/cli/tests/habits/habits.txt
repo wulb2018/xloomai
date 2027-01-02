@@ -207,22 +207,34 @@ for const i of [1] {
 }
 
 == f.for_range_fn X0170
-to count write `for i in 0..n {` (without n), or `0..=n` with n
+write `for i in 0..n {` without n, `0..=n` with n, or `0..n step 2` for every other number
 for i in range(3) {
     log("\{i}")
 }
 
 == f.for_enum X0020
-`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`
+write `for i, x in xs {` for positions or `for k, v in m {` for a map, without parentheses
 for (i, x) in [1].enumerate() {
     log("\{i}\{x}")
 }
 
 == f.for_pair X0020
-`for` takes one name: for positions write `for p in xs.enumerate() {` and use `p.index` and `p.value`; for a map write `for e in m.entries() {` and use `e.key` and `e.value`
+write `for i, x in xs {` for positions or `for k, v in m {` for a map, without parentheses
 const m: Map[String, I64] = Map.new()
-for k, v in m {
+for (k, v) in m {
     log("\{k}\{v}")
+}
+
+== f.for_stride X0020
+to count in steps write `for i in 0..n step 2 {`
+for i in 0..10 by 2 {
+    log("\{i}")
+}
+
+== f.for_down X0020
+to count down write `for i in (0..=n).reversed() {`
+for i in 10 downto 0 {
+    log("\{i}")
 }
 
 == f.semicolon X0021 改
@@ -526,7 +538,7 @@ const p = P { x = 1 }
 log("\{p}")
 
 == f.record_spread X0020
-X has no `..rest`: write `var new = old`, then `set new.field = value`; records are copied by value, so the old one stays the same
+write changed fields first, then `..old`
 const q = P { x: 1 }
 const p = P { ..q, x: 2 }
 log("\{p}")
@@ -700,7 +712,7 @@ fn f() -> I64 {
 }
 
 == t.fn_default X0020
-parameters have no default values: make the parameter an `Option[Type]` and use `unwrap_or` in the function, or write another function with fewer parameters
+parameters have no default values: make the parameter an `Option[Type]` and use `unwrap_or` in the function, or write another function with fewer parameters, or use a record with field defaults
 fn f(a: I64 = 1) {
     log("\{a}")
 }
@@ -829,11 +841,16 @@ record A {
     x I64
 }
 
-== t.rec_default X0020
-fields of a record have no default values: write a function that makes the record and put the defaults there
+== t.rec_update X0020 改
+write `..old` with two dots
 /// a
 record A {
     x: I64 = 1
+    y: I64 = 0
+}
+
+fn update(old: A) -> A {
+    return A { y: 2, ...old }
 }
 
 == t.choice_pipe X0020

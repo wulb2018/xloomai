@@ -112,6 +112,15 @@
   </form>
   <form id="setup" autocomplete="off" hidden>
     <div class="row"><strong>模型设置</strong><button type="button" id="cancel">完成</button></div>
+    <div id="languageRow" hidden>
+      <label for="language">语言 / Language</label>
+      <select id="language">
+        <option value="auto">跟随系统</option>
+        <option value="zh">中文</option>
+        <option value="en">English</option>
+      </select>
+      <div class="sub" id="languageHint" role="status">重开 IDE 后生效。</div>
+    </div>
     <section id="repair" hidden>
       <p role="alert">无法解析模型设置，已离线打开。原文件仍在，系统凭据不受影响。</p>
       <p class="sub">可以先关闭 IDE 自行修复 settings.json。选择重建会在原目录保留一份备份，并将模型和听写设置恢复为默认值。</p>

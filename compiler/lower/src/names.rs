@@ -43,7 +43,7 @@ impl Walk<'_> {
             ExprKind::List(xs) => self.exprs(xs),
             ExprKind::Replace(deps) => self.exprs(deps.iter().map(|(_, x)| x)),
             ExprKind::Plug(ops) => self.exprs(ops.iter().map(|(_, x)| x)),
-            ExprKind::Record { fields, .. } => self.exprs(fields.iter().map(|(_, x)| x)),
+            ExprKind::Record { fields, rest, .. } => self.exprs(rest.iter().map(Box::as_ref).chain(fields.iter().map(|(_, x)| x))),
             ExprKind::Lambda { body, .. } => self.apart(|me| me.expr(body)),
             ExprKind::If { arms, else_ } => {
                 for (c, x) in arms {
@@ -110,6 +110,10 @@ impl Walk<'_> {
     fn block(&mut self, b: &Block) {
         for s in &b.stmts {
             match &s.kind {
+                StmtKind::Unpack { pat, value } => {
+                    self.expr(value);
+                    self.pat(pat);
+                }
                 StmtKind::Const(c) => {
                     (self.each)(Seen::Const(&c.name.name), self.region);
                     self.expr(&c.value);
@@ -131,11 +135,14 @@ impl Walk<'_> {
                         self.block(b);
                     }
                 }
-                StmtKind::For { iter, body, .. } => {
-                    self.expr(iter);
-                    self.apart(|me| me.block(body));
+                StmtKind::For(f) => {
+                    self.expr(&f.iter);
+                    if let Some(step) = &f.step {
+                        self.expr(step);
+                    }
+                    self.apart(|me| me.block(&f.body));
                 }
-                StmtKind::While { cond, body } => self.apart(|me| {
+                StmtKind::While { cond, body, .. } => self.apart(|me| {
                     me.expr(cond.value());
                     me.block(body);
                 }),

@@ -9,7 +9,7 @@ import tarfile
 import zipfile
 
 INLINE = re.compile(r"(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)")
-ROOTS = ("docs/manual/", "skills/x-lang/", "spec/")
+ROOTS = ("docs/manual/", "skills/x-lang/", "spec/", "docs/errors/")
 
 
 def code(data):

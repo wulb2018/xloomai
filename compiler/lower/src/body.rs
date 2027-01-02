@@ -161,7 +161,8 @@ fn appends(s: &str, stmt: &Stmt) -> bool {
     match &stmt.kind {
         StmtKind::Set { place, value } => matches!(&place.kind, ExprKind::Name(n) if n == s) && appended(s, value).is_some(),
         StmtKind::If { arms, else_ } => arms.iter().any(|(_, b)| any(b)) || else_.as_ref().is_some_and(any),
-        StmtKind::For { body, .. } | StmtKind::While { body, .. } | StmtKind::Hold(body) => any(body),
+        StmtKind::For(f) => any(&f.body),
+        StmtKind::While { body, .. } | StmtKind::Hold(body) => any(body),
         StmtKind::Trial { body, otherwise } => any(body) || otherwise.as_ref().is_some_and(any),
         StmtKind::Expr { expr: Expr { kind: ExprKind::Match { arms, .. }, .. }, .. } => arms.iter().any(|a| if let ArmBody::Block(b) = &a.body { any(b) } else { false }),
         _ => false,
@@ -182,7 +183,7 @@ pub struct Fl<'x, 'a, 'c, 'w> {
     pub try_: TryMode,
     pub own: Own,
     /// 循环：`break`、`continue` 跳到哪里，进入循环时打开着几样（`open`）、几层 `trial`。
-    pub loops: Vec<(Bid, Bid, usize, usize)>,
+    pub loops: Vec<(Bid, Bid, usize, usize, Option<String>, usize)>,
     /// 每一层循环的主人（rounds.rs）。
     pub rounds: Vec<crate::rounds::Round>,
     /// 宿主调用的函数体、`during` 体里直接写着的语句有几层作用域。
@@ -582,6 +583,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     fn stmt_inner(&mut self, s: &Stmt) {
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                let t = self.ty_of(value);
+                let v = self.expr(value);
+                let v = self.settle(v, &t);
+                let here = self.b.cur();
+                let fail = self.b.blk("bad_unpack");
+                self.b.switch_to(fail);
+                self.fail_text("unreachable record pattern");
+                self.b.switch_to(here);
+                self.pattern(pat, v, None, &t, fail);
+            }
             StmtKind::Const(c) => self.const_decl(c),
             StmtKind::Var { name, ty: written, value } => {
                 let ty = self.sub(&self.cx.typed.binds.get(&key(name)).cloned().unwrap_or_else(|| self.cx.typed.ty(value)));
@@ -596,8 +608,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             StmtKind::Set { place, value } => self.set(place, value),
             StmtKind::RevAssign { place, value } => self.rev_assign(place, value),
             StmtKind::If { arms, else_ } => self.if_(arms, else_.as_ref()),
-            StmtKind::For { var, iter, body } => self.for_(var, iter, body),
-            StmtKind::While { cond, body } => {
+            StmtKind::For(f) => self.for_(f),
+            StmtKind::While { label, cond, body } => {
                 let fresh = self.can_fresh(body);
                 if fresh {
                     self.own_names();
@@ -612,7 +624,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 self.next_round(fresh);
                 self.push();
                 self.cond_to(cond, bodyb, exit);
-                self.loops.push((exit, head, self.open.len(), self.trials.len()));
+                self.push_loop(exit, head, label);
                 self.block(body);
                 self.loops.pop();
                 self.pop();
@@ -639,22 +651,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             // `during` 块各自降成一个状态机（strand.rs）。这里只记下"执行到了"，并把内层用到的局部名字存进状态区。
             StmtKind::During(d) => self.reach_during(d),
             StmtKind::Return(v) => self.return_(v.as_ref(), s.pos),
-            StmtKind::Break => match self.loops.last() {
-                Some(&(brk, _, h, t)) => {
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                let target = self.loops.iter().rev().find(|lp| label.as_ref().is_none_or(|id| lp.4.as_ref() == Some(&id.name)));
+                if let Some(&(brk, cont, h, t, _, depth)) = target {
                     self.pass_trials(t);
                     self.close(h);
-                    self.b.jump(brk, &[]);
+                    self.quit_rounds(depth);
+                    self.b.jump(if matches!(s.kind, StmtKind::Break(_)) { brk } else { cont }, &[]);
+                } else {
+                    self.fail_text("no matching loop");
                 }
-                None => self.fail_text("break outside a loop"),
-            },
-            StmtKind::Continue => match self.loops.last() {
-                Some(&(_, cont, h, t)) => {
-                    self.pass_trials(t);
-                    self.close(h);
-                    self.b.jump(cont, &[]);
-                }
-                None => self.fail_text("continue outside a loop"),
-            },
+            }
             StmtKind::Require(e) => {
                 let c = self.cond(e);
                 let fail = self.trials.last().map(|t| (t.fail, t.open, t.level));
@@ -841,8 +848,117 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         (l, a)
     }
 
-    fn for_(&mut self, var: &Ident, iter: &Expr, body: &Block) {
-        if let ExprKind::Binary { op: op @ (ast::BinOp::Range | ast::BinOp::RangeIncl), lhs, rhs } = &iter.kind {
+    fn push_loop(&mut self, exit: Bid, next: Bid, label: &Option<Ident>) {
+        self.loops.push((exit, next, self.open.len(), self.trials.len(), label.as_ref().map(|n| n.name.clone()), self.rounds.len()));
+    }
+
+    /// 先用无符号距离算出第一圈之后还有几圈。只有确定还要走，才改当前值。
+    fn for_stride(&mut self, f: &ast::ForLoop, range: ast::ForRange<'_>) {
+        let t = self.ty_of(range.lo);
+        let Repr::Scalar(mt) = self.repr(&t) else { return };
+        let signed = matches!(self.cx.tys.strip(&t), Ty::Int(k) if k.signed());
+        let Val::S(lo) = self.expr(range.lo).v else { return };
+        let Val::S(hi) = self.expr(range.hi).v else { return };
+        let (by, unit) = if let Some(step) = &f.step {
+            let Val::S(by) = self.expr(step).v else { return };
+            let mut x = step;
+            while let ExprKind::Paren(inner) = &x.kind {
+                x = inner;
+            }
+            if let ExprKind::Int(s) = &x.kind {
+                (by, crate::expr::parse_int(s) == Some(1))
+            } else {
+                let zero = self.b.iconst(mt, 0);
+                let valid = self.b.icmp(if signed { IntCC::Sgt } else { IntCC::Ne }, by, zero);
+                let (ok, bad) = (self.b.blk("stride"), self.b.blk("badstep"));
+                self.b.brif(valid, ok, &[], bad, &[]);
+                self.b.switch_to(bad);
+                let at = self.mark(step.pos);
+                self.fail_text("step must be greater than 0");
+                self.b.at = at;
+                self.b.switch_to(ok);
+                (by, false)
+            }
+        } else {
+            (self.b.iconst(mt, 1), true)
+        };
+        let (il, ia) = self.counter(&t);
+        let (ll, la) = self.counter(&t);
+        let (sl, sa) = self.counter(&t);
+        let fresh = self.can_fresh(&f.body);
+        if fresh {
+            self.own_names();
+        }
+        self.enter_round();
+        let exit = self.b.blk("endfor");
+        let from = self.b.blocks.len();
+        let init = self.b.blk("init");
+        let head = self.b.blk("each");
+        let next = self.b.blk("next");
+        let more = self.b.blk("more");
+        let exclusive = range.op == ast::BinOp::Range;
+        let cc = match (exclusive, signed) {
+            (true, true) => IntCC::Slt,
+            (true, false) => IntCC::Ult,
+            (false, true) => IntCC::Sle,
+            (false, false) => IntCC::Ule,
+        };
+        let nonempty = self.b.icmp(cc, lo, hi);
+        self.b.brif(nonempty, init, &[], exit, &[]);
+        self.b.switch_to(init);
+        let last = if exclusive {
+            let one = self.b.iconst(mt, 1);
+            self.b.bin(BinaryOp::Isub, hi, one)
+        } else {
+            hi
+        };
+        let span = self.b.bin(BinaryOp::Isub, last, lo);
+        let left = if unit { span } else { self.b.bin(BinaryOp::Udiv, span, by) };
+        self.b.store(if range.reversed { last } else { lo }, ia, 0);
+        self.b.store(left, la, 0);
+        self.b.store(by, sa, 0);
+        self.b.jump(head, &[]);
+        self.b.switch_to(head);
+        self.next_round(fresh);
+        self.push();
+        if let Some(var) = &f.first {
+            let ia = self.local_addr(&il).expect("it has an address");
+            let i = self.b.load(mt, ia, 0);
+            self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
+        }
+        self.push_loop(exit, next, &f.label);
+        self.block(&f.body);
+        self.loops.pop();
+        self.pop();
+        self.b.jump(next, &[]);
+        self.b.switch_to(next);
+        let la = self.local_addr(&ll).expect("it has an address");
+        let left = self.b.load(mt, la, 0);
+        let zero = self.b.iconst(mt, 0);
+        let done = self.b.icmp(IntCC::Eq, left, zero);
+        self.b.brif(done, exit, &[], more, &[]);
+        self.b.switch_to(more);
+        let one = self.b.iconst(mt, 1);
+        let left = self.b.bin(BinaryOp::Isub, left, one);
+        self.b.store(left, la, 0);
+        let ia = self.local_addr(&il).expect("it has an address");
+        let sa = self.local_addr(&sl).expect("it has an address");
+        let i = self.b.load(mt, ia, 0);
+        let by = self.b.load(mt, sa, 0);
+        let i = self.b.bin(if range.reversed { BinaryOp::Isub } else { BinaryOp::Iadd }, i, by);
+        self.b.store(i, ia, 0);
+        self.b.jump(head, &[]);
+        self.b.switch_to(exit);
+        self.leave_round(from);
+    }
+
+    fn for_(&mut self, f: &ast::ForLoop) {
+        let (iter, body) = (&f.iter, &f.body);
+        if let Some(range) = ast::for_range(iter) {
+            if range.reversed || f.step.is_some() {
+                return self.for_stride(f, range);
+            }
+            let ast::ForRange { op, lo: lhs, hi: rhs, .. } = range;
             let t = self.ty_of(lhs);
             let Repr::Scalar(mt) = self.repr(&t) else { return };
             let signed = matches!(self.cx.tys.strip(&t), Ty::Int(k) if k.signed());
@@ -880,8 +996,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.b.switch_to(bodyb);
             self.next_round(fresh);
             self.push();
-            self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
-            self.loops.push((exit, step, self.open.len(), self.trials.len()));
+            if let Some(var) = &f.first {
+                self.bind_const(&var.name, &t, V::tmp(Val::S(i)));
+            }
+            self.push_loop(exit, step, &f.label);
             self.block(body);
             self.loops.pop();
             self.pop();
@@ -905,18 +1023,21 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             return;
         }
         if let Some(k) = self.cx.typed.many.get(&x_sema::typed::key(iter)).cloned() {
-            return self.for_many(var, iter, &k, body);
+            return self.for_many(f, &k);
         }
         if let Some(s) = self.chars_of(iter) {
-            return self.for_chars(var, s, body);
+            return self.for_chars(f, s);
         }
-        // 遍历列表：开始时记下表头（遍历中途往列表里加元素不影响这次遍历）。
+        // 列表和映射都顺着开始时的连续数据遍历，不依赖映射的索引。
         let lt = self.ty_of(iter);
-        let Ty::List(et) = self.cx.tys.strip(&lt) else {
-            self.unsupported(iter.pos, "for only goes over a list or a range", &Ty::Unit);
-            return;
+        let (kt, et) = match self.cx.tys.strip(&lt) {
+            Ty::List(et) => (None, *et),
+            Ty::Map(k, v) => (Some(*k), *v),
+            _ => {
+                self.unsupported(iter.pos, "for only goes over a list, a map or a range", &Ty::Unit);
+                return;
+            }
         };
-        let et = (*et).clone();
         let lv = self.expr(iter);
         // 循环体会改这个列表时（或者等待时别的调用可能改），遍历开始时的那一份。
         let copy = self.risky(lv, iter, &lt, |me| me.changed_by_block(body));
@@ -954,15 +1075,34 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.brif(c, bodyb, &[], exit, &[]);
         self.b.switch_to(bodyb);
         self.next_round(fresh);
-        let es = self.size(&et);
+        let map = kt.as_ref().map(|k| self.map_parts(k, &et));
         let data = self.b.load(MType::Ptr, hdr, 0);
-        let es_v = self.b.i64(i128::from(es));
+        let es_v = match &map {
+            Some(m) => m.size,
+            None => {
+                let es = self.size(&et);
+                self.b.i64(i128::from(es))
+            }
+        };
         let off = self.b.bin(BinaryOp::Imul, i, es_v);
         let ea = self.b.paddv(data, off);
-        let ev = self.load_val(ea, &et);
         self.push();
-        self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
-        self.loops.push((exit, step, self.open.len(), self.trials.len()));
+        if f.second.is_some() {
+            if let Some(var) = &f.first {
+                if let Some(k) = kt {
+                    let key = self.load_val(ea, &k);
+                    self.bind_const(&var.name, &k, V { v: key, place: lv.place, fresh: false });
+                } else {
+                    self.bind_const(&var.name, &Ty::Int(x_sema::ty::IntK::I64), V::tmp(Val::S(i)));
+                }
+            }
+        }
+        if let Some(var) = f.second.as_ref().unwrap_or(&f.first) {
+            let addr = if let Some(m) = map { self.b.padd(ea, m.value as i64) } else { ea };
+            let ev = self.load_val(addr, &et);
+            self.bind_const(&var.name, &et, V { v: ev, place: lv.place, fresh: false });
+        }
+        self.push_loop(exit, step, &f.label);
         self.block(body);
         self.loops.pop();
         self.pop();
@@ -979,7 +1119,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 遍历 `many` 的依赖（types.md 9.6，xir.md 7.9）：宿主在开始时定下名单，每一轮取下一根线，离开循环时松开。
-    fn for_many(&mut self, var: &Ident, iter: &Expr, k: &str, body: &Block) {
+    fn for_many(&mut self, f: &ast::ForLoop, k: &str) {
+        let (iter, body) = (&f.iter, &f.body);
         if !self.cx.v2 {
             self.unsupported(iter.pos, "a `many` dependency needs xir 0.2", &Ty::Unit);
             return;
@@ -1001,8 +1142,10 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.next_round(false);
         self.push();
         // 循环变量放的是宿主给的号码，只交给 host.many_call。
-        self.bind_const(&var.name, &Ty::Int(x_sema::ty::IntK::I64), V::tmp(Val::S(who)));
-        self.loops.push((exit, head, self.open.len(), self.trials.len()));
+        if let Some(var) = &f.first {
+            self.bind_const(&var.name, &Ty::Int(x_sema::ty::IntK::I64), V::tmp(Val::S(who)));
+        }
+        self.push_loop(exit, head, &f.label);
         self.block(body);
         self.loops.pop();
         self.pop();
@@ -1254,7 +1397,8 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// `for c in s.chars()`：一个一个解出来，不先做成列表。
-    fn for_chars(&mut self, var: &Ident, s: &Expr, body: &Block) {
+    fn for_chars(&mut self, f: &ast::ForLoop, s: &Expr) {
+        let body = &f.body;
         let v = self.expr(s);
         // 文字的内容不会变，只有 `host.fresh` 以后旧的内存才可能被回收。
         let fresh = self.can_fresh(body);
@@ -1272,6 +1416,14 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.b.store(n, ta, 8);
         let zero = self.b.i64(0);
         self.b.store(zero, ia, 0);
+        // str_next 记字节偏移，序号另数字符。
+        let index = if f.second.is_some() && f.first.is_some() {
+            let (l, a) = self.counter(&Ty::Int(x_sema::ty::IntK::I64));
+            self.b.store(zero, a, 0);
+            Some(l)
+        } else {
+            None
+        };
         self.enter_round();
         let exit = self.b.blk("endfor");
         let from = self.b.blocks.len();
@@ -1291,8 +1443,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let r = self.call_rt("x.rt.str_next", &[p, i], &[MType::I32, MType::I64]);
         self.b.store(r[1], ia, 0);
         self.push();
-        self.bind_const(&var.name, &Ty::Char, V::fresh(Val::S(r[0])));
-        self.loops.push((exit, head, self.open.len(), self.trials.len()));
+        if let (Some(index), Some(var)) = (&index, &f.first) {
+            let a = self.local_addr(index).expect("it has an address");
+            let n = self.b.load(MType::I64, a, 0);
+            let one = self.b.i64(1);
+            let next = self.b.bin(BinaryOp::Iadd, n, one);
+            self.b.store(next, a, 0);
+            self.bind_const(&var.name, &Ty::Int(x_sema::ty::IntK::I64), V::tmp(Val::S(n)));
+        }
+        if let Some(var) = f.second.as_ref().unwrap_or(&f.first) {
+            self.bind_const(&var.name, &Ty::Char, V::fresh(Val::S(r[0])));
+        }
+        self.push_loop(exit, head, &f.label);
         self.block(body);
         self.loops.pop();
         self.pop();

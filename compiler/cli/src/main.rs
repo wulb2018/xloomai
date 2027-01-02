@@ -28,6 +28,7 @@ pub(crate) use x_syntax::many;
 mod abi;
 mod cases;
 mod doctor;
+mod explain;
 mod fix;
 mod fmt;
 mod json;
@@ -65,6 +66,7 @@ const USAGE: &str = "usage:
   x run <directory> [host options] -- [argument]...
                                      run a command-line program with start in x.pack; everything after -- goes to it
   x check <file or directory>... [--fix] [--json]
+  x explain [code] [--json]       explain a diagnostic or list all codes
                                      check the source and report diagnostics; the exit code is 1 if there are errors.
                                      --fix first writes the changes that can be made automatically to the files
   x parse <file>                    print the syntax tree
@@ -148,6 +150,7 @@ fn command() -> ExitCode {
     let json = args.iter().any(|a| a == "--json");
     let paths: Vec<&str> = args[1..].iter().filter(|a| !a.starts_with("--")).map(|s| s.as_str()).collect();
     match cmd.as_str() {
+        "explain" if paths.len() <= 1 && args[1..].iter().all(|a| !a.starts_with("--") || a == "--json") => explain::run(paths.first().copied(), json),
         "doctor" => doctor::run(&args[1..]),
         "native" => native::run(&args[1..]),
         "abi" => abi::run(&args[1..]),
@@ -269,6 +272,9 @@ fn check(paths: &[&str], json: bool, fix: bool) -> ExitCode {
     }
     if !json {
         eprintln!("checked {}, {}", many(report.files, "file"), tally(errors, warnings));
+        if let Some(fd) = report.diags.iter().find(|fd| !fd.diag.is_warning()) {
+            eprintln!("run x explain {} to learn more", fd.diag.code);
+        }
     }
     if errors == 0 {
         ExitCode::SUCCESS

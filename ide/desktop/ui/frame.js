@@ -51,11 +51,11 @@
   addEventListener('error', e=>{
     const file=(e.filename || '').split('/').pop();
     if(e.message)tell(errors, e.message+(file ? '（'+file+':'+e.lineno+'）' : ''));
-    else if(e.target && e.target!==window)tell(errors, '读不到 '+(e.target.src || e.target.href || '一个文件'));
+    else if(e.target && e.target!==window)tell(errors, `读不到 ${e.target.src || e.target.href || '一个文件'}`);
   }, true);
   addEventListener('unhandledrejection', e=>tell(errors, (e.reason && e.reason.message) || e.reason));
   addEventListener('securitypolicyviolation', e=>tell(errors, e.blockedURI==='inline' ?
-    '界面里直接写的脚本不会执行，请放进 ui/ 的 js 文件。' : '界面不能访问 '+e.blockedURI));
+    '界面里直接写的脚本不会执行，请放进 ui/ 的 js 文件。' : `界面不能访问 ${e.blockedURI}`));
   const log = console.error;
   console.error = (...all)=>{tell(notes, all.map(String).join(' '));log.apply(console,all);};
   const wait = ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -64,7 +64,7 @@
     try { node=document.querySelector(hint); } catch {}
     node ||= [...document.querySelectorAll('button,input,textarea,a,label,[role=button]')].find(
       e=>e.placeholder===hint || e.textContent.trim()===hint || e.getAttribute('aria-label')===hint);
-    if(!node)throw Error('页面没有 '+hint);
+    if(!node)throw Error(`页面没有 ${hint}`);
     node.focus();
     return node;
   }

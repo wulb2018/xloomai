@@ -375,7 +375,7 @@ impl<'c, 'w> Fx<'c, 'w> {
     }
 
     /// 算完一个常量以后，数把别的常量代进去以后有多少个式子。`self` 是算它用的那一份。
-    pub(super) fn const_len(&self, c: &ConstDecl) {
+    pub(super) fn const_len(&self, node: Key) {
         let mut cs = self.cx.consts.borrow_mut();
         let mut used = 0u64;
         let mut inner = false;
@@ -394,17 +394,26 @@ impl<'c, 'w> Fx<'c, 'w> {
             inner |= cs.long.contains_key(&other);
             used = used.saturating_add(cs.len.get(&other).copied().unwrap_or(1));
         }
-        cs.len.insert(key(c), used.saturating_add(self.typed.types.len() as u64));
+        for other in &self.defaults {
+            inner |= cs.long.contains_key(other);
+            used = used.saturating_add(cs.len.get(other).copied().unwrap_or(1));
+        }
+        cs.len.insert(node, used.saturating_add(self.typed.types.len() as u64));
         if used > MAX_CONST {
-            cs.long.insert(key(c), (!inner).then_some(used));
+            cs.long.insert(node, (!inner).then_some(used));
         }
     }
 
-    pub(super) fn long_const(&mut self, c: &ConstDecl) {
-        let n = self.cx.consts.borrow().long.get(&key(c)).copied();
+    pub(super) fn long_const(&mut self, node: Key, name: &Ident, default: bool) {
+        let n = self.cx.consts.borrow().long.get(&node).copied();
         if let Some(Some(n)) = n {
+            let text = if default {
+                format!("the default of field `{}` is too long: with the constants and defaults it uses filled in, it has {n} expressions (at most {MAX_CONST})", name.name)
+            } else {
+                format!("constant `{}` is too long: with the constants it uses filled in, it has {n} expressions (at most {MAX_CONST})", name.name)
+            };
             self.report(
-                diag("X0329", c.name.pos, format!("constant `{}` is too long: with the constants it uses filled in, it has {n} expressions (at most {MAX_CONST})", c.name.name))
+                diag("X0329", name.pos, text)
                     .hint("a constant is computed where it is used, so constants built on constants double each time; write one of those in the middle as a finished value"),
             );
         }

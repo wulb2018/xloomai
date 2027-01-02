@@ -398,6 +398,24 @@ const SITE_ROOT: Site = Site {
     frame: include_str!("../../ui/frame.js"),
 };
 
+const SITE_EN: Site = Site {
+    origin: SITE,
+    files: &[
+        (
+            "channel.js",
+            "text/javascript",
+            include_bytes!("../../ui/en/channel.js"),
+        ),
+        ("", "text/html", include_bytes!("../../ui/en/stage.html")),
+        (
+            "stage.js",
+            "text/javascript",
+            include_bytes!("../../ui/en/stage.js"),
+        ),
+    ],
+    frame: include_str!("../../ui/en/frame.js"),
+};
+
 unsafe fn attach(
     h: HWND,
     env: &ICoreWebView2Environment,
@@ -405,7 +423,8 @@ unsafe fn attach(
     tx: Sender<Value>,
 ) -> windows::core::Result<()> {
     let web = c.CoreWebView2()?;
-    SITE_ROOT.bind(
+    let site = if crate::language::english() { &SITE_EN } else { &SITE_ROOT };
+    site.bind(
         env,
         &web,
         |name| ASSETS.with_borrow(|assets| assets[name].as_str().unwrap_or("").to_owned()),

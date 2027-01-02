@@ -150,7 +150,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::Name(n) => self.name(e, n, ty),
             ExprKind::Paren(x) => self.expr(x),
             ExprKind::List(xs) => self.list_lit(xs, ty),
-            ExprKind::Record { fields, .. } => self.record_lit(fields, ty),
+            ExprKind::Record { fields, rest, .. } => self.record_lit(fields, rest.as_deref(), ty),
             ExprKind::Lambda { .. } => self.unsupported(e.pos, "a lambda can only be passed to a built-in method of a list", ty),
             ExprKind::If { arms, else_ } => self.if_value(arms, else_, ty),
             ExprKind::Match { scrutinee, arms } => {
@@ -460,15 +460,54 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         V::fresh(Val::S(hdr))
     }
 
-    fn record_lit(&mut self, fields: &[(x_syntax::ast::Ident, Expr)], ty: &Ty) -> V {
+    pub fn field_default(&mut self, record: &Ty, i: usize, ty: &Ty) -> Option<V> {
+        let Ty::Adt(id, args) = record else { return None };
+        let d = self.cx.tys.q.def(id.m, &id.name)?;
+        let x_syntax::ast::ItemKind::Record(r) = self.cx.tys.q.item(&d) else { return None };
+        let x = r.fields.get(i)?.default.as_ref()?;
+        let subst = r.generics.iter().map(|g| g.name.name.clone()).zip(args.iter().cloned()).collect();
+        // 在声明的文件里求值，不能让使用处的同名局部变量遮住常量。
+        let file = std::mem::replace(&mut self.cx.file, d.file);
+        let saved = std::mem::replace(&mut self.subst, subst);
+        let scopes = std::mem::replace(&mut self.scopes, vec![Vec::new()]);
+        let v = self.expr_to(x, ty);
+        self.scopes = scopes;
+        self.subst = saved;
+        self.cx.file = file;
+        Some(v)
+    }
+
+    fn record_lit(&mut self, fields: &[(x_syntax::ast::Ident, Expr)], rest: Option<&Expr>, ty: &Ty) -> V {
         let st = self.cx.tys.strip(ty);
         let info = self.cx.tys.info(&st);
         let Shape::Record(fs) = info.shape.clone() else { return V::z() };
         let s = self.b.slot(info.size(), info.align());
         let written = self.written_fields(&st, None);
+        // 先求旧值。只保留没被替换的字段，在明写的表达式可能改动旧值时先复制。
+        if let Some(x) = rest {
+            let old = self.expr_to(x, &st);
+            let Val::M(base) = old.v else { return V::z() };
+            for f in &fs {
+                if fields.iter().any(|(n, _)| n.name == f.name) {
+                    continue;
+                }
+                let a = self.b.padd(base, f.off as i64);
+                let part = V { v: self.load_val(a, &f.ty), place: old.place, fresh: old.fresh };
+                let v = self.steady(part, x, &f.ty, |me| me.changed_by(fields.iter().map(|(_, e)| e)));
+                let val = self.owned(v, &f.ty);
+                let a = self.b.padd(s, f.off as i64);
+                self.store_val(a, val, &f.ty);
+            }
+        }
         for (i, f) in fs.iter().enumerate() {
-            let Some((_, x)) = fields.iter().find(|(n, _)| n.name == f.name) else { continue };
-            let v = self.expr_to(x, &f.ty);
+            let v = if let Some((_, x)) = fields.iter().find(|(n, _)| n.name == f.name) {
+                self.expr_to(x, &f.ty)
+            } else if rest.is_none() {
+                let Some(v) = self.field_default(&st, i, &f.ty) else { continue };
+                v
+            } else {
+                continue;
+            };
             self.check_written(v.v, &f.ty, written.get(i), &format!("field `{}`", f.name));
             let val = self.owned(v, &f.ty);
             let a = self.b.padd(s, f.off as i64);

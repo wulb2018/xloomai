@@ -4,6 +4,7 @@
 //! 表里的类型都已经代入了推断的结果；推断不出的部分是 `Ty::Unknown`。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use x_syntax::ast::{Block, ConstDecl, Expr, Ident, Member, Pattern, Strand};
 
 use crate::check::Site;
 use crate::load::FileId;
@@ -13,8 +14,19 @@ use crate::undo::ActFields;
 /// 语法树节点的地址。
 pub type Key = usize;
 
+/// 可以当键的语法树节点。`Box<Expr>` 不实现：它的地址不是节点的地址。
+pub trait Node {}
+
+impl Node for Expr {}
+impl Node for Ident {}
+impl Node for ConstDecl {}
+impl Node for Member {}
+impl Node for Strand {}
+impl Node for Pattern {}
+impl Node for Block {}
+
 /// 取一个语法树节点的键。
-pub fn key<T>(x: &T) -> Key {
+pub fn key<T: Node>(x: &T) -> Key {
     x as *const T as usize
 }
 
@@ -107,7 +119,7 @@ pub struct Typed {
 
 impl Typed {
     /// 表达式的类型；没有记录时是 `Ty::Unknown`。
-    pub fn ty<T>(&self, e: &T) -> Ty {
+    pub fn ty<T: Node>(&self, e: &T) -> Ty {
         self.types.get(&key(e)).cloned().unwrap_or(Ty::Unknown)
     }
 

@@ -195,6 +195,7 @@ impl<'a> Scan<'a> {
 
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
+            StmtKind::Unpack { value, .. } => self.expr(value),
             StmtKind::Const(c) => {
                 self.expr(&c.value);
                 if let Some(e) = &c.else_ {
@@ -215,17 +216,21 @@ impl<'a> Scan<'a> {
                     self.block(b);
                 }
             }
-            StmtKind::For { var, iter, body } => {
+            StmtKind::For(f) => {
+                let (iter, body) = (&f.iter, &f.body);
                 self.expr(iter);
+                if let Some(step) = &f.step {
+                    self.expr(step);
+                }
                 if self.typed.many.contains_key(&key(iter)) {
-                    self.each.push((var.name.clone(), self.later));
+                    self.each.push((f.first.as_ref().map_or_else(String::new, |v| v.name.clone()), self.later));
                     self.held(EACH, |s| s.block(body));
                     self.each.pop();
                 } else {
                     self.block(body);
                 }
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 self.expr(cond.value());
                 self.block(body);
             }
@@ -267,7 +272,7 @@ impl<'a> Scan<'a> {
                     self.deferred(|s| s.expr(u));
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break(_) | StmtKind::Continue(_) => {}
         }
     }
 
@@ -305,7 +310,12 @@ impl<'a> Scan<'a> {
             ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } | ExprKind::Field { base: x, .. } => self.expr(x),
             ExprKind::Do(x) => self.quiet_in_lambda(|s| s.expr(x)),
             ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
-            ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, x)| self.expr(x)),
+            ExprKind::Record { fields, rest, .. } => {
+                if let Some(old) = rest {
+                    self.expr(old);
+                }
+                fields.iter().for_each(|(_, x)| self.expr(x));
+            }
             ExprKind::Lambda { body, .. } => {
                 self.lambda += 1;
                 self.expr(body);
@@ -556,6 +566,7 @@ pub fn analyze(w: &World, typed: &Typed, files: &[FileId]) -> Found {
                 }
                 ItemKind::Test(t) => sc.block(&t.body),
                 ItemKind::Const(c) => sc.expr(&c.value),
+                ItemKind::Record(r) => r.fields.iter().filter_map(|f| f.default.as_ref()).for_each(|v| sc.expr(v)),
                 ItemKind::Strand(s) => {
                     for (mi, m) in s.members.iter().enumerate() {
                         let mut ms = Scan::new(typed, f, Some(i));

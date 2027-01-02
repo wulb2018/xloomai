@@ -106,10 +106,10 @@ impl Parser {
         *self.peek_n(1) == Tok::P(P::Pipe) && a.line == b.line && a.end == b.start
     }
 
-    /// 第 3 层：加减、乘除、每一种位运算各算一类，同一串里只能用一类。
+    /// 第 3 层：加减、乘除、移位各一类，按位与、或、异或各一类，同一串里只能用一类。
     fn arith(&mut self) -> PResult<Expr> {
         let mut lhs = self.unary()?;
-        let mut group: Option<BinOp> = None;
+        let mut group: Option<(BinOp, BinOp)> = None;
         let mut reported = false;
         loop {
             let op = match self.peek() {
@@ -129,20 +129,21 @@ impl Parser {
             let kind = match op {
                 BinOp::Sub => BinOp::Add,
                 BinOp::Div | BinOp::Rem => BinOp::Mul,
+                BinOp::Shr => BinOp::Shl,
                 _ => op,
             };
-            if let Some(g) = group.filter(|g| *g != kind && !reported) {
+            if let Some((_, prev)) = group.filter(|(g, _)| *g != kind && !reported) {
                 reported = true;
                 let pos = self.pos();
-                let d = if g.is_bit() || op.is_bit() {
-                    Diag::new("X0301", pos.line, pos.col, format!("`{}` cannot follow `{}` without parentheses", op.as_str(), g.as_str()))
+                let d = if prev.is_bit() || op.is_bit() {
+                    Diag::new("X0301", pos.line, pos.col, format!("`{}` cannot follow `{}` without parentheses", op.as_str(), prev.as_str()))
                         .hint("add parentheses to show which part is computed first, such as (a << 8) | b")
                 } else {
                     Diag::new("X0301", pos.line, pos.col, "`+` `-` and `*` `/` `%` cannot be mixed in one chain").hint("add parentheses to show which part goes first, such as a + (b * c)")
                 };
                 self.error(d);
             }
-            group.get_or_insert(kind);
+            group = Some((kind, op));
             self.longer()?;
             self.bump();
             let rhs = self.unary()?;
@@ -295,8 +296,7 @@ impl Parser {
     }
 
     /// 从当前位置起，`名字 { . 名字 }` 之后紧跟 `{`，并且最后一段是 UpperCamel，就是记录字面量。
-    fn at_record_lit(&self) -> bool {
-        let mut k = 0;
+    pub(crate) fn at_record_lit(&self, mut k: usize) -> bool {
         loop {
             let Tok::Ident(name) = self.peek_n(k) else { return false };
             match self.peek_n(k + 1) {
@@ -364,7 +364,7 @@ impl Parser {
                 ExprKind::Weave { strand: path, key }
             }
             Tok::Ident(name) if name != "_" => {
-                if self.at_record_lit() {
+                if self.at_record_lit(0) {
                     return self.record_lit();
                 }
                 self.bump();
@@ -428,8 +428,25 @@ impl Parser {
         }
         self.expect_p(P::LBrace, "`{`")?;
         let mut fields = Vec::new();
+        let mut rest = None;
         self.skip_nl();
         while !self.eat_p(P::RBrace) {
+            if self.at_p(P::DotDot) {
+                let dots = self.bump();
+                if self.eat_p(P::Dot) {
+                    self.error(Diag::new("X0020", dots.line, dots.col, "a record update starts with `..`")
+                        .hint("write `..old` with two dots")
+                        .fix(crate::Fix { line: dots.line, col: dots.col, len: 3, replace: "..".into() }));
+                }
+                rest = Some(Box::new(self.expr()?));
+                self.eat_p(P::Comma);
+                self.skip_nl();
+                if !self.eat_p(P::RBrace) {
+                    self.error(Diag::new("X0020", dots.line, dots.col, "`..` goes last").hint("write changed fields first, then `..old`"));
+                    return Err(());
+                }
+                break;
+            }
             let name = self.value_name("field")?;
             self.expect_p(P::Colon, "`:`")?;
             let value = self.expr()?;
@@ -441,7 +458,7 @@ impl Parser {
                 break;
             }
         }
-        Ok(Expr { kind: ExprKind::Record { ty, fields }, pos })
+        Ok(Expr { kind: ExprKind::Record { ty, fields, rest }, pos })
     }
 
     fn if_expr(&mut self) -> PResult<Expr> {

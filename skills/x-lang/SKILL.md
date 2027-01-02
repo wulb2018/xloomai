@@ -14,6 +14,7 @@ X 是静态强类型、编译成机器码的语言，专门用来写 agent 应�
 ```
 
 - **每写完一个文件就 `x check . --fix`**，不要攒到最后。`--fix` 会把能机械改的（`let`、`+=`、分号、`None`、`xs.length` 之类）直接改进文件，并列出改了哪几行；接着改文件前先看这几行现在的样子。诊断都带行号，多数还有“提示”，照提示改通常一次就对。
+- 用 `x explain X0320` 看英文说明和示例，加 `--json` 可读取 `wrong`、`right` 数组。
 - 先改语法错误（X00xx、X02xx、X03 开头的 X0301/X0302）。只要包里还有语法错误，名字和类型就不检查，改完才会冒出后面的错误。
 - 布局错误 X0012 每个文件只报第一个，常见原因是上面少写或多写了大括号。
 - 应用一律建成一个**包**：目录里放 `x.pack`，同目录的 `.x` 文件互相可见，不用引入。
@@ -123,7 +124,7 @@ test "出错的情况" {
 | `if let`、`while let` | 对 `Option` 写 `if const x = value {` 或 `while const x = xs.pop() {`，块里用只读的 `x` |
 | `if a { return 1 }` 写一行 | 一行只写一件事，大括号里必须换行 |
 | `s`（换行）`.trim()` | 不能在 `.` 前换行。拆成几个 `const`，或写在一行里 |
-| `for k, v in map`、`map[k]` | `for k in m.keys()`，取值用 `m.get(k)`，得到 `Option` |
+| `map[k]` | 遍历用 `for k, v in m`，取单个值用 `m.get(k)`，得到 `Option` |
 | `null`、`undefined` | `Option[T]`：`some(x)`、`none` |
 | `throw`、`try/catch` | `Result[T, E]`：`ok(x)`、`err(e)`，用 `?` 往外传 |
 | 元组 `(a, b)` | 没有。定义一个 `record` |
@@ -190,7 +191,7 @@ log(poem)
 - 转义有 `\n \t \r \0 \\ \" \'`、`\u{1F600}` 和插值 `\{...}`。普通的大括号不用转义，所以 JSON 文本里只要转义引号。
 - 循环里接长文字写 `set out = "\{out}\{line}\n"`，把自己写在最前面，几万行也不慢。写成 `"\{line}\{out}"` 每次都要整段复制。
 - 列表、映射、记录都是值：`const a = xs` 以后改 `xs`，`a` 不变；传给函数的、`for` 正在遍历的也一样，不用先复制。
-- `for` 只能遍历列表或整数范围。`xs[i]` 越界会让程序停下，拿不准用 `xs.get(i)`。
+- `for i, x in xs` 从 0 编号，`for k, v in m` 按插入顺序遍历原表。不需要的名字写 `_`。`(0..10).reversed() step 2` 依次取 9、7、5、3、1，步长必须为正。`outer: for` 和 `outer: while` 里可以 `break outer` 或 `continue outer`。`xs[i]` 越界会让程序停下，拿不准用 `xs.get(i)`。
 - `String.len()` 是**字节数**，一个汉字 3 个字节；要字符数用 `s.chars().len()`。
 
 ### 函数、记录、选择
@@ -260,7 +261,9 @@ fn demo() -> String {
 }
 ```
 
-- 记录字面量要写出**全部**字段，`Option` 的字段也要写 `none`。
+- `record R` 中写 `n: I64 = 1` 后，`R {}` 可以省略 `n`。没有默认值的字段仍要写全，包括 `Option`。泛型参数参与字段类型时，默认值限 `none`、`[]`、`Map.new()`。
+- `Style { width: 2.0, ..old }` 先取同类型旧值，再按声明次序算明写的字段，其余沿用旧值。函数体内用 `const Style { color, width: w, .. } = style` 拆开。可能匹配失败时用 `match`。
+- `json.decode`、`json.decode_strict` 在字段缺失时用默认值，显式 `null` 不算缺失。智能体传给工具的记录仍要写出有默认值的字段。
 - 数的范围写 `I64 in 1..=99`，文字、列表的长度写 `String len 1..=50`、`List[T] len 0..=20`。字段、参数、返回值、`const`/`var`/`keep` 都能写。做值、`set`、`push` 时检查，不满足就断线；外来的数据先判断，或者用 `json.decode`（超出范围返回 `err`）。
 - 造分支时写类型名（`Shape.empty`），在 `match` 里只写分支名（`empty`）。
 - `match` 的模式还有：一段 `1..10`、`'a'..='z'`（只能是整数、字符，两头都写）；并列 `"y" | "yes"`；条件 `n if n > 9 => ...`；记录 `Point { x: 0, y, .. }`（没写全字段就要写 `..`）；列表 `[]`、`[a, b]`、`[first, ..rest]`、`[.., last]`。带条件的分支不算处理完。

@@ -18,6 +18,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "explain/example.rs"]
+mod examples;
+
 struct Block {
     /// 代码块第一行在文档里的行号。
     line: usize,
@@ -86,6 +89,11 @@ fn docs(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn code_in_manuals_is_valid() {
+    // 诊断手册的 X0034 示例需要与 x check 相同的解析栈。
+    std::thread::Builder::new().stack_size(256 << 20).spawn(check_manuals).unwrap().join().unwrap();
+}
+
+fn check_manuals() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let tmp = std::env::temp_dir().join(format!("x_manuals_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -115,6 +123,16 @@ fn code_in_manuals_is_valid() {
             let place = format!("{shown}:{}", b.line);
             let name = format!("d{n}_l{}.x", b.line);
             let rest: Vec<&str> = words.collect();
+            if shown.starts_with("docs/errors/") {
+                let (code, wrong) = match rest.as_slice() {
+                    [] => ("", false),
+                    ["error", code] => (*code, true),
+                    ["weave", code @ ("X0820" | "X0821")] => (*code, false),
+                    _ => panic!("{place}: 未知的诊断示例说明 {}", b.info),
+                };
+                examples::example(&tmp.join("errors").join(name), code, &b.text, wrong);
+                continue;
+            }
             let (dir, codes, content) = match rest.as_slice() {
                 [] if lang == "x" => (&good, vec![], b.text),
                 ["语句"] => (&body, vec![], wrap(&b.text)),

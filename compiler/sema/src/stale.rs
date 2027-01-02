@@ -247,7 +247,12 @@ impl<'a> Flow<'a> {
             }
             ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } | ExprKind::Field { base: x, .. } | ExprKind::Do(x) => self.expr(x),
             ExprKind::List(xs) => xs.iter().for_each(|x| self.expr(x)),
-            ExprKind::Record { fields, .. } => fields.iter().for_each(|(_, x)| self.expr(x)),
+            ExprKind::Record { fields, rest, .. } => {
+                if let Some(old) = rest {
+                    self.expr(old);
+                }
+                fields.iter().for_each(|(_, x)| self.expr(x));
+            }
             // lambda 里不能等待（X0442），里面读的字段也不跟踪。
             ExprKind::Lambda { .. } => {}
             ExprKind::If { arms, else_ } => {
@@ -405,6 +410,16 @@ impl<'a> Flow<'a> {
     fn stmt(&mut self, s: &'a Stmt) {
         let m = self.temps.len();
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                let ts = self.value(value);
+                let mut todo = vec![pat];
+                while let Some(p) = todo.pop() {
+                    if let Pattern::Name { path, .. } = p {
+                        self.locals.insert(path[0].name.clone(), ts.clone());
+                    }
+                    todo.extend(p.parts());
+                }
+            }
             StmtKind::Const(c) => {
                 let ts = self.value(&c.value);
                 if let Some(e) = &c.else_ {
@@ -444,12 +459,18 @@ impl<'a> Flow<'a> {
                 }
                 self.locals = merge(states);
             }
-            StmtKind::For { var, iter, body } => {
-                let ts = self.value(iter);
-                self.locals.insert(var.name.clone(), ts);
-                self.looping(|f| f.block(body));
+            StmtKind::For(loop_) => {
+                let mut ts = self.value(&loop_.iter);
+                if let Some(step) = &loop_.step {
+                    let step_ts = self.value(step);
+                    ts.extend(step_ts);
+                }
+                for var in loop_.names() {
+                    self.locals.insert(var.name.clone(), ts.clone());
+                }
+                self.looping(|f| f.block(&loop_.body));
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, .. } => {
                 self.condition(cond);
                 self.looping(|f| {
                     f.block(body);
@@ -480,7 +501,7 @@ impl<'a> Flow<'a> {
                 }
             }
             StmtKind::Expr { expr, .. } => self.expr(expr),
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Return(None) | StmtKind::Break(_) | StmtKind::Continue(_) => {}
         }
         self.temps.truncate(m);
     }

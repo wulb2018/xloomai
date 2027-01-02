@@ -328,6 +328,7 @@ struct Cx<'w> {
     /// 能直接写的分支，以及它们来自哪些 `use` 的称呼（本模块和预置类型的是空的）。
     variants: HashMap<String, Vec<String>>,
     scopes: Vec<Vec<Local>>,
+    labels: Vec<(&'w Ident, bool)>,
     /// 在并列模式的第二个和以后的里面：第一个里有的名字不再登记。
     or_again: bool,
     generics: Vec<String>,
@@ -383,6 +384,7 @@ pub fn resolve_file(w: &World, tables: &[Option<ModTable>], f: FileId) -> Vec<Di
         uses: HashMap::new(),
         variants: HashMap::new(),
         scopes: Vec::new(),
+        labels: Vec::new(),
         or_again: false,
         generics: Vec::new(),
         strand: None,
@@ -907,6 +909,9 @@ impl<'w> Cx<'w> {
                         self.report(diag("X0172", fd.name.pos, format!("record `{}` has a duplicate field `{}`", r.name.name, fd.name.name)));
                     }
                     self.ty(&fd.ty);
+                    if let Some(value) = &fd.default {
+                        self.in_body(|cx| cx.expr(value));
+                    }
                 }
                 self.generics.truncate(mark);
             }
@@ -1165,8 +1170,32 @@ impl<'w> Cx<'w> {
         }
     }
 
+    fn separate_labels(&mut self, f: impl FnOnce(&mut Self)) {
+        let saved = std::mem::take(&mut self.labels);
+        f(self);
+        self.labels = saved;
+    }
+
+    fn loop_body(&mut self, label: &'w Option<Ident>, body: &'w Block) {
+        let Some(id) = label else { return self.block(body) };
+        let duplicate = self.labels.iter().any(|(n, _)| n.name == id.name);
+        if duplicate {
+            self.report(diag("X0172", id.pos, format!("a surrounding loop already has the label `{}`", id.name)));
+        }
+        self.labels.push((id, duplicate));
+        self.block(body);
+        if let Some((_, false)) = self.labels.pop() {
+            self.report(diag("X0174", id.pos, format!("loop label `{}` is never used", id.name))
+                .hint(format!("delete it, or write `break {}`", id.name)));
+        }
+    }
+
     fn stmt(&mut self, s: &'w Stmt) {
         match &s.kind {
+            StmtKind::Unpack { pat, value } => {
+                self.expr(value);
+                self.pattern(pat);
+            }
             StmtKind::Const(c) => {
                 if let Some(t) = &c.ty {
                     self.ty(t);
@@ -1204,17 +1233,22 @@ impl<'w> Cx<'w> {
                     self.block(b);
                 }
             }
-            StmtKind::For { var, iter, body } => {
-                self.expr(iter);
+            StmtKind::For(f) => {
+                self.expr(&f.iter);
+                if let Some(step) = &f.step {
+                    self.expr(step);
+                }
                 self.push();
-                self.bind(var, None);
-                self.block(body);
+                for name in f.names() {
+                    self.bind(name, None);
+                }
+                self.loop_body(&f.label, &f.body);
                 self.pop();
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { label, cond, body } => {
                 self.push();
                 self.cond(cond);
-                self.block(body);
+                self.loop_body(label, body);
                 self.pop();
             }
             StmtKind::Trial { body, otherwise } => {
@@ -1242,7 +1276,7 @@ impl<'w> Cx<'w> {
                 }
                 let top = std::mem::replace(&mut self.during_top, false);
                 let saved = if top { Vec::new() } else { std::mem::take(&mut self.during_path) };
-                self.during(d, placed);
+                self.separate_labels(|cx| cx.during(d, placed));
                 if !top {
                     self.during_path = saved;
                 }
@@ -1253,7 +1287,20 @@ impl<'w> Cx<'w> {
                     self.expr(e);
                 }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                if let Some(id) = label {
+                    if let Some((_, used)) = self.labels.iter_mut().rev().find(|(n, _)| n.name == id.name) {
+                        *used = true;
+                    } else {
+                        let mut d = diag("X0342", id.pos, format!("there is no loop labelled `{}` around this", id.name));
+                        let names: Vec<_> = self.labels.iter().map(|(n, _)| n.name.clone()).collect();
+                        if let Some(name) = suggest(&id.name, &names) {
+                            d = d.hint(format!("did you mean `{name}`?"));
+                        }
+                        self.report(d);
+                    }
+                }
+            }
             StmtKind::Require(e) | StmtKind::Expect(e) | StmtKind::Wait(e) => self.expr(e),
             StmtKind::Provide { key, value } => {
                 match self.strand.as_ref().map(|s| s.get(&key.name).copied()) {
@@ -1271,11 +1318,11 @@ impl<'w> Cx<'w> {
                     self.bind(b, Some("constant"));
                 }
             }
-            StmtKind::Draft(b) => self.block(b),
+            StmtKind::Draft(b) => self.separate_labels(|cx| cx.block(b)),
             StmtKind::Apply { binding, body } => {
                 self.push();
                 self.bind(binding, None);
-                self.block(body);
+                self.separate_labels(|cx| cx.block(body));
                 self.pop();
             }
             StmtKind::Expr { expr, undo } => {
@@ -1451,7 +1498,10 @@ impl<'w> Cx<'w> {
                         .hint("a test weaves a strand with `weave Strand` (testing.md 3.1)"),
                 );
             }
-            ExprKind::Record { ty, fields } => {
+            ExprKind::Record { ty, fields, rest } => {
+                if let Some(old) = rest {
+                    self.expr(old);
+                }
                 self.record_lit(ty, fields);
                 for (_, v) in fields {
                     self.expr(v);
@@ -1462,7 +1512,7 @@ impl<'w> Cx<'w> {
                 for p in params {
                     self.bind(p, None);
                 }
-                self.expr(body);
+                self.separate_labels(|cx| cx.expr(body));
                 self.pop();
             }
             ExprKind::If { arms, else_ } => {

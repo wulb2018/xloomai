@@ -293,7 +293,7 @@ IfaceMember = FnSig NL | ActSig NL
 
 ```
 Record    = "record" IDENT [ Generics ] [ Version ] Body(RecField)
-RecField  = IDENT ":" Type NL
+RecField  = IDENT ":" Type [ "=" Expr ] NL
 Choice    = "choice" IDENT [ Generics ] Body(Variant)
 Variant   = IDENT [ "(" [ Params ] ")" ] NL
 Distinct  = "distinct" IDENT "=" Type NL
@@ -447,13 +447,14 @@ Block = "{" NL { Stmt } "}"
 
 ```
 Stmt = ConstDecl
+     | "const" TypePath "{" … "}" "=" Expr NL
      | "resource" IDENT "=" ( Expr [ ElseClause ] | Fire ) NL
      | "var" IDENT [ ":" Type ] "=" Expr NL
      | "set" Place "=" Expr NL
      | Place "<~" Expr NL
      | If NL | For NL | While NL | Trial NL | Hold NL | During NL | Reweave NL
      | "return" [ Expr ] NL
-     | "break" NL | "continue" NL
+     | "break" [ IDENT ] NL | "continue" [ IDENT ] NL
      | "require" Expr NL
      | "expect" Expr NL
      | "wait" Expr NL                            // 等一段时间；等字段变化见 6.5
@@ -474,17 +475,23 @@ Place = IDENT { "." IDENT | "[" Expr "]" } | "self" { "." IDENT | "[" Expr "]" }
 - `expect` 只能写在 `test` 块里（包括其中的 `if`、`for` 等块），写在别处报 `X0027`。条件不成立，这个测试就失败并停止。
 - `<~` 的左边必须是一个位置（变量、字段或下标），否则报 `X0405`。
 
+- `const 类型 { 字段, … } = 值` 把记录拆开，里面的写法和模式相同（6.6），但只能用名字、`_` 和再一层记录，否则报 `X0310`。
+
 ### 6.3　控制流
 
 ```
 If     = "if" Cond Block { "else" "if" Cond Block } [ "else" Block ]
-For    = "for" IDENT "in" Expr Block
-While  = "while" Cond Block
+For      = [ Label ] "for" LoopName [ "," LoopName ] "in" Expr [ "step" Expr ] Block
+While    = [ Label ] "while" Cond Block
+Label    = IDENT ":"
+LoopName = IDENT | "_"
 Cond   = Expr | "const" IDENT "=" Expr
 Trial  = "trial" Block [ "otherwise" Block ]
 Hold   = "hold" Block
 During = "during" IDENT Block
 ```
+
+`break`、`continue` 后面可以写标签，表示跳出或继续那一层循环。标签只能用在它那个循环里面。`step` 不是关键字，只在 `for` 的这个位置有特别的意思。
 
 `if const 名字 = 值` 取出 `Option` 里的值：是 `some` 就执行这一块，名字只在这一块里看得见。`while const` 每一圈重新求值，是 `none` 就结束。规则见 types.md 6.5。
 
@@ -530,7 +537,7 @@ Apply   = "apply" "(" IDENT ")" Block
 |---|---|---|
 | 1 | `and`、`or` | 左结合。**同一串里只能用其中一种**：`a and b or c` 报 `X0301`，必须写成 `(a and b) or c` |
 | 2 | 比较 `==` `!=` `<` `<=` `>` `>=`，范围 `..` `..=` | **不能连写**：`a < b < c` 报 `X0302` |
-| 3 | 加法类 `+` `-`、乘法类 `*` `/` `%`，位运算 `&`、`\|`、`^`、移位类 `<<` `>>` | 左结合。**同一串里只能用其中一类**：`a + b * c` 报 `X0301`，必须写成 `a + (b * c)`；`a - b + c` 可以。位运算每一种各是一类：`a & b \| c` 报 `X0301`，要写 `(a & b) \| c` |
+| 3 | 加法类 `+` `-`、乘法类 `*` `/` `%`，位运算 `&`、`\|`、`^`、移位类 `<<` `>>` | 左结合。**同一串里只能用其中一类**：`a + b * c` 报 `X0301`，必须写成 `a + (b * c)`；`a - b + c` 可以。位运算里 `&`、`\|`、`^` 各是一类，`<<` 和 `>>` 合起来是一类：`a << 1 >> 1` 可以，`a & b \| c` 报 `X0301`，要写 `(a & b) \| c` |
 | 4 | 前缀 `-`、`~`、`not`、`do`、`pay` | `not` 只作用于紧跟的一项，`not a == b` 报 `X0301`，要写 `not (a == b)` |
 | 5 | 后缀 `.名字`、`(参数)`、`[下标]`、`?`、`? STR` | — |
 
@@ -561,7 +568,7 @@ Primary  = INT | FLOAT | QTY | STR | CHAR | MSTR | "true" | "false" | "self"
          | Together
          | Replace
          | "weave" TypePath [ "as" IDENT ]
-RecordLit = TypePath "{" [ FieldInit { "," FieldInit } [ "," ] ] "}"
+RecordLit = TypePath "{" [ FieldInit { "," FieldInit } ] [ [ "," ] ".." Expr ] [ "," ] "}"
 FieldInit = IDENT ":" Expr
 Lambda   = "|" [ IDENT { "," IDENT } ] "|" Expr
 IfValue  = "if" Cond "{" Expr "}" { "else" "if" Cond "{" Expr "}" } "else" "{" Expr "}"
@@ -577,6 +584,7 @@ Arm      = Pattern [ "if" Expr ] "=>" ( Block | Expr )
 - **`pay` 必须带 `within`**，漏写报 `X0420`。预算之间用逗号隔开；逗号后面是 `名字:`、关括号或换行时，预算到此为止，这个逗号属于外面的参数表、列表或记录，例如 `f(a: pay g() within 1s, b: 2)`。
 - **`wait 膜.字段 != 旧值`** 等膜的字段变化，值是新读到的（types.md 9.3）。单独写一行也可以。`wait 100ms` 没有结果，只能单独写一行，用在表达式里报 `X0033`。
 - **`名字[...]` 的含义由语义分析决定：** 方括号既可能是下标（`items[0]`），也可能是类型参数（`narrow[U8](x)`）。
+- 末尾的 `..旧的`：没写出来的字段和 `旧的` 一样。
 - **记录字面量与块的区分：** 一个路径的最后一段是 `UpperCamel`，并且紧跟 `{`，就是记录字面量（`CounterState { value: 0 }`）。由于值的名字必须是 `snake_case`，`if ready {` 里的 `{` 不会被误认为记录字面量。记录字面量的大括号里可以换行。
 - **lambda** 的主体只能是一个表达式。
 - **嵌套和长度有上限**：括号、语句块、类型、模式一共最多套 256 层，`a + b + ...`、`x.f().g()...`、`else if` 连着写最多 10000 项，超过了报 `X0034`。手写的代码碰不到，这条是给生成的代码定的。
