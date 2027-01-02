@@ -1829,6 +1829,30 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    fn cond(&mut self, c: &'w Cond) {
+        match c {
+            Cond::Expr(e) => { self.check(e, &Ty::Bool); }
+            Cond::Bind { name, value } => {
+                let vt = self.expr(value, None);
+                let t = match self.zonk(&vt) {
+                    Ty::Opt(t) => self.settle(*t, name),
+                    Ty::Unknown | Ty::Never => Ty::Unknown,
+                    other => {
+                        let d = diag("X0320", value.pos, format!("`if const` takes an Option, this is {other}"));
+                        self.report(match other {
+                            Ty::Res(..) => d.hint("use `match` to handle the error, or `.ok()` to ignore it"),
+                            Ty::Bool => d.hint("for a plain condition leave out `const name =`"),
+                            _ => d,
+                        });
+                        Ty::Unknown
+                    }
+                };
+                self.typed.binds.insert(key(name), t.clone());
+                self.bind(&name.name, t, false, "a constant");
+            }
+        }
+    }
+
     fn diverges(b: &Block) -> bool {
         b.stmts.iter().any(|s| match &s.kind {
             StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
@@ -1843,6 +1867,7 @@ impl<'c, 'w> Fx<'c, 'w> {
         match &e.kind {
             ExprKind::Call { callee, .. } => matches!(&callee.kind, ExprKind::Name(n) if n == "fail"),
             ExprKind::Paren(x) => Self::expr_diverges(x),
+            ExprKind::If { arms, else_ } => arms.iter().all(|(_, x)| Self::expr_diverges(x)) && Self::expr_diverges(else_),
             ExprKind::Match { arms, .. } => {
                 !arms.is_empty()
                     && arms.iter().all(|a| match &a.body {
@@ -2007,8 +2032,10 @@ impl<'c, 'w> Fx<'c, 'w> {
             StmtKind::RevAssign { place, value } => self.rev_assign(place, value, s.pos),
             StmtKind::If { arms, else_ } => {
                 for (c, b) in arms {
-                    self.check(c, &Ty::Bool);
+                    self.push();
+                    self.cond(c);
                     self.block(b);
+                    self.pop();
                 }
                 if let Some(b) = else_ {
                     self.block(b);
@@ -2016,10 +2043,12 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             StmtKind::For { var, iter, body } => self.for_(var, iter, body),
             StmtKind::While { cond, body } => {
-                self.check(cond, &Ty::Bool);
+                self.push();
+                self.cond(cond);
                 self.loops += 1;
                 self.block(body);
                 self.loops -= 1;
+                self.pop();
             }
             StmtKind::Trial { body, otherwise } => {
                 self.block(body);
@@ -2858,6 +2887,17 @@ impl<'c, 'w> Fx<'c, 'w> {
             }
             ExprKind::Record { ty, fields } => self.record(ty, fields, exp, e.pos),
             ExprKind::Lambda { params, body } => self.lambda(params, body, exp, e.pos),
+            ExprKind::If { arms, else_ } => {
+                let mut result = exp.cloned();
+                for (c, x) in arms {
+                    self.push();
+                    self.cond(c);
+                    self.branch_type(x, &mut result);
+                    self.pop();
+                }
+                self.branch_type(else_, &mut result);
+                result.map(|t| self.zonk(&t)).unwrap_or(Ty::Never)
+            }
             ExprKind::Match { scrutinee, arms } => self.match_(scrutinee, arms, exp, false, e.pos),
             ExprKind::Field { base, name } => self.field_expr(e, base, name, exp),
             ExprKind::Weave { strand: path, key } => match self.head(self.f, path, &[]) {
@@ -4504,6 +4544,17 @@ impl<'c, 'w> Fx<'c, 'w> {
         }
     }
 
+    fn branch_type(&mut self, x: &'w Expr, result: &mut Option<Ty>) {
+        if let Some(r) = result.as_ref() {
+            self.check(x, r);
+        } else {
+            let t = self.expr(x, None);
+            if self.zonk(&t) != Ty::Never {
+                *result = Some(t);
+            }
+        }
+    }
+
     fn match_(&mut self, scrutinee: &'w Expr, arms: &'w [Arm], exp: Option<&Ty>, stmt: bool, pos: Pos) -> Ty {
         let st = self.expr(scrutinee, None);
         let stz = self.zonk(&st);
@@ -4533,17 +4584,7 @@ impl<'c, 'w> Fx<'c, 'w> {
                         let t = self.expr(x, None);
                         self.unhandled(&t, x.pos);
                     } else {
-                        match result.clone() {
-                            Some(r) => {
-                                self.check(x, &r);
-                            }
-                            None => {
-                                let t = self.expr(x, None);
-                                if self.zonk(&t) != Ty::Never {
-                                    result = Some(t);
-                                }
-                            }
-                        }
+                        self.branch_type(x, &mut result);
                     }
                 }
                 ArmBody::Block(b) => {

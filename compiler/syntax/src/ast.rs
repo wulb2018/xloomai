@@ -363,6 +363,21 @@ pub struct Stmt {
     pub resource: bool,
 }
 
+/// `if`、`while` 的条件。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cond {
+    Expr(Expr),
+    Bind { name: Ident, value: Expr },
+}
+
+impl Cond {
+    pub fn value(&self) -> &Expr {
+        match self {
+            Self::Expr(e) | Self::Bind { value: e, .. } => e,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     Const(ConstDecl),
@@ -370,9 +385,9 @@ pub enum StmtKind {
     Set { place: Expr, value: Expr },
     /// `位置 <~ 值`：可撤销赋值。
     RevAssign { place: Expr, value: Expr },
-    If { arms: Vec<(Expr, Block)>, else_: Option<Block> },
+    If { arms: Vec<(Cond, Block)>, else_: Option<Block> },
     For { var: Ident, iter: Expr, body: Block },
-    While { cond: Expr, body: Block },
+    While { cond: Cond, body: Block },
     Trial { body: Block, otherwise: Option<Block> },
     /// `hold` 块：块里等待时不交出执行权（concurrency.md 第 5 节）。
     Hold(Block),
@@ -565,6 +580,7 @@ pub enum ExprKind {
     Record { ty: Vec<Ident>, fields: Vec<(Ident, Expr)> },
     Lambda { params: Vec<Ident>, body: Box<Expr> },
     Match { scrutinee: Box<Expr>, arms: Vec<Arm> },
+    If { arms: Vec<(Cond, Expr)>, else_: Box<Expr> },
     Field { base: Box<Expr>, name: Ident },
     Call { callee: Box<Expr>, args: Vec<Arg> },
     /// `a[...]`：下标或类型参数，由语义分析区分。
