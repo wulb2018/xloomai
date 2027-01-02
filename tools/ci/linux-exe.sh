@@ -93,10 +93,12 @@ item=A9
 docker "${args[@]}" -i --tmpfs /small:size=1m -v "$bin/x:/bin-x/x:ro" \
     -v "$bin/xhost:/bin-x/xhost:ro" -v "$PWD/examples/pick:/src/pick:ro" ubuntu:24.04 bash -s <<'FULL'
 set -euo pipefail
+# 解析依赖时要写 x.lock。只让输出磁盘满，源码副本保持可写。
+cp -R /src/pick /tmp/pick
 echo original > /small/pick
 if dd if=/dev/zero of=/small/fill bs=4096 count=256 2> /tmp/dd.log; then exit 1; fi
 grep -F 'No space left on device' /tmp/dd.log
-if /bin-x/x build /src/pick --exe /small/pick > /tmp/log 2>&1; then exit 1; fi
+if /bin-x/x build /tmp/pick --exe /small/pick > /tmp/log 2>&1; then exit 1; fi
 cat /tmp/log
 grep -Fq 'cannot write' /tmp/log
 test "$(cat /small/pick)" = original
