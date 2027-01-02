@@ -113,7 +113,7 @@ impl Stdio {
         Err(format!("cannot write standard output: {error}"))
     }
 
-    /// 读之前把攒着的送出去，这样提示语在等输入以前就看得到。
+    /// 等输入以前先送出提示语。
     pub(super) async fn flush(&self, stop: &Stop) -> Result<Option<()>, String> {
         self.wrote(self.send(|p| !p.is_empty()), stop).await
     }
@@ -150,14 +150,25 @@ impl Stdio {
                         .map_err(|_| "`max` cannot be negative")?,
                     _ => 0,
                 };
-                if self.flush(stop).await?.is_none() {
-                    return Ok(None);
+                if member == 4 && max == 0 {
+                    out.bytes(&[]);
+                    return Ok(Some(out));
                 }
-                let Some(mut source) = stop.until(self.input.clone().lock_owned()).await else {
-                    return Ok(None);
+                let mut source = match self.input.clone().try_lock_owned() {
+                    Ok(source) => source,
+                    Err(_) => {
+                        // 另一根线可能正在等用户打字，等锁以前也要送出自己的提示语。
+                        if self.flush(stop).await?.is_none() {
+                            return Ok(None);
+                        }
+                        let Some(source) = stop.until(self.input.clone().lock_owned()).await else {
+                            return Ok(None);
+                        };
+                        source
+                    }
                 };
                 if member == 3 {
-                    let Some(line) = source.line(stop).await? else {
+                    let Some(line) = source.line(self, stop).await? else {
                         return Ok(None);
                     };
                     let line = line.map(|l| String::from_utf8_lossy(&l).into_owned());
@@ -165,7 +176,7 @@ impl Stdio {
                         o.string(s);
                     });
                 } else {
-                    let Some(data) = source.some(max.min(LONGEST), stop).await? else {
+                    let Some(data) = source.some(max.min(LONGEST), self, stop).await? else {
                         return Ok(None);
                     };
                     out.bytes(&data);
@@ -263,9 +274,13 @@ impl Source {
     }
 
     /// 再读一些。没有更多时为 false，取消时为空。
-    async fn more(&mut self, stop: &Stop) -> Result<Option<bool>, String> {
+    async fn more(&mut self, out: &Stdio, stop: &Stop) -> Result<Option<bool>, String> {
         if self.ended {
             return Ok(Some(false));
+        }
+        // 上次读被取消时，接着等同一次读取也要先送出提示语。
+        if out.flush(stop).await?.is_none() {
+            return Ok(None);
         }
         let wait = match &mut self.reading {
             Some(wait) => wait,
@@ -291,7 +306,7 @@ impl Source {
     }
 
     /// 一行，不含行尾的换行。没有更多内容时里层为空，取消时外层为空。
-    async fn line(&mut self, stop: &Stop) -> Result<Option<Option<Vec<u8>>>, String> {
+    async fn line(&mut self, out: &Stdio, stop: &Stop) -> Result<Option<Option<Vec<u8>>>, String> {
         let mut seen = 0;
         let (size, ending) = loop {
             let found = self.rest()[seen..].iter().position(|b| *b == b'\n');
@@ -303,7 +318,7 @@ impl Source {
             if seen > LONGEST + 1 {
                 break (seen, 0);
             }
-            match self.more(stop).await? {
+            match self.more(out, stop).await? {
                 None => return Ok(None),
                 Some(true) => {}
                 Some(false) if seen == 0 => return Ok(Some(None)),
@@ -321,8 +336,13 @@ impl Source {
     }
 
     /// 最多 `max` 个字节，有多少给多少。
-    async fn some(&mut self, max: usize, stop: &Stop) -> Result<Option<Vec<u8>>, String> {
-        if self.rest().is_empty() && max != 0 && self.more(stop).await?.is_none() {
+    async fn some(
+        &mut self,
+        max: usize,
+        out: &Stdio,
+        stop: &Stop,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if self.rest().is_empty() && max != 0 && self.more(out, stop).await?.is_none() {
             return Ok(None);
         }
         Ok(Some(self.take(max.min(self.rest().len()))))

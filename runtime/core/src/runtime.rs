@@ -34,7 +34,7 @@ use crate::sync::{Locked, OrchLock};
 use crate::tools::{CallError, ToolRef, ToolTable};
 use crate::wake::{self, Wakeups};
 use crate::{Context, Owner, Plan};
-use images::{Images, Reject};
+use images::{Doc, Images, Reject};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -940,6 +940,25 @@ impl Runtime {
     pub fn weave(&self, src: &Path) -> Result<StrandId, String> {
         let _orch = self.orch.lock();
         let mut prepared = self.images.prepare(src, Arc::default())?;
+        prepared.lineage.start = Some(prepared.plan.digest().to_owned());
+        self.weave_latest(prepared)
+    }
+
+    /// 织入已经在内存里的镜像和工具说明。`at` 只用来在报错里称呼它，不会去读。
+    pub fn weave_bytes(
+        &self,
+        at: &Path,
+        image: &[u8],
+        tools: Option<&[u8]>,
+    ) -> Result<StrandId, String> {
+        let _orch = self.orch.lock();
+        if self.loader() == LoaderKind::System {
+            return Err(format!("{}: the system loader needs a file", at.display()));
+        }
+        let mut prepared = self
+            .images
+            .prepare_given(image, at, tools)
+            .map_err(|e| format!("{}: {e}", at.display()))?;
         prepared.lineage.start = Some(prepared.plan.digest().to_owned());
         self.weave_latest(prepared)
     }
@@ -2312,6 +2331,74 @@ impl Runtime {
 
     pub fn shadow_dir(&self) -> &Path {
         self.images.shadow.path()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, process::Command};
+
+    #[test]
+    fn file_and_memory_use_the_same_image_and_tool() {
+        let dir = std::env::temp_dir().join(format!("x-weave-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let src = dir.join("tiny.x");
+        fs::write(&src, "/// 示例。\nstrand Main @1 {\n    /// 返回一个数。\n    tool answer() -> I64 {\n        return 42\n    }\n}\n").unwrap();
+        let compiler = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("x{}", std::env::consts::EXE_SUFFIX));
+        let mut build = if compiler.is_file() {
+            Command::new(compiler)
+        } else {
+            let mut cargo = Command::new(env!("CARGO"));
+            cargo.args(["run", "--offline", "-p", "x", "--"]);
+            cargo
+        };
+        assert!(build
+            .arg("build")
+            .arg(src)
+            .args(["--offline", "--out"])
+            .arg(&dir)
+            .status()
+            .unwrap()
+            .success());
+        let file = dir.join("tiny.Main.xs");
+        let bytes = fs::read(&file).unwrap();
+        let docs = fs::read(file.with_extension("tools.json")).unwrap();
+        let at = dir.join("absent/tiny.Main.xs");
+        let run = |from_file| {
+            let rt = Runtime::new().unwrap();
+            let id = if from_file {
+                rt.weave(&file).unwrap()
+            } else {
+                rt.weave_bytes(&at, &bytes, Some(&docs)).unwrap()
+            };
+            let mut info = rt.image_info(id).unwrap();
+            assert_eq!(&info.path, if from_file { &file } else { &at });
+            info.path.clear();
+            assert!(info.tool_document.is_some());
+            // 此工具无参数，结果为一个 I64。
+            let result = unsafe { rt.invoke_tool_v5(id, "answer", vec![], 8) }.unwrap();
+            assert_eq!(result.bytes(), 42i64.to_le_bytes());
+            assert!(!rt.shadow_dir().exists());
+            format!("{info:?}")
+        };
+        assert_eq!(run(true), run(false));
+        let rt = Runtime::new().unwrap();
+        let id = rt.weave_bytes(&file, &bytes, None).unwrap();
+        assert_eq!(
+            rt.image_info(id).unwrap().tool_pairing,
+            v5::ToolPairing::Missing
+        );
+        let system = Runtime::with_loader(LoaderKind::System).unwrap();
+        assert!(system.weave_bytes(&file, &bytes, Some(&docs)).is_err());
+        assert!(!system.shadow_dir().exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 

@@ -623,7 +623,11 @@ pub(crate) fn log(event: &Event) {
         } => format!("{event:?}"),
         _ => return,
     };
-    eprintln!("{line}")
+    if matches!(event, Event::Log { .. }) {
+        eprintln!("{line}");
+    } else {
+        crate::say(line);
+    }
 }
 
 /// 读标准输入。读到结尾就关上通道，等于 stop。它可能一直停在读上，所以不等它结束。
@@ -741,7 +745,7 @@ pub fn run(rt: Arc<Runtime>, console: &Arc<Console>, options: Options) -> Result
                 let _ = host_rt.flush();
                 let reason =
                     format!("it did not stop within {STOP:?} and was ended by force; an undo may be in an endless loop");
-                eprintln!("xhost: {reason}");
+                eprintln!("{}: {reason}", crate::name());
                 guard.stopped(Some(&reason));
                 std::process::exit(1);
             }

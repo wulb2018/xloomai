@@ -13,7 +13,7 @@ use crate::test::esc;
 use crate::{check_and_lower, display, Show};
 
 /// 原样交给宿主的选项，每个后面跟一个值。
-const FOR_HOST: &[&str] = &[
+pub(crate) const FOR_HOST: &[&str] = &[
     "--allow-net", "--allow-key", "--allow-read", "--allow-write", "--allow-program", "--allow-project",
     "--allow-manage", "--allow-reweave", "--allow-insert", "--allow-console", "--allow-env", "--key-group", "--listen", "--state", "--versions", "--wait-ms",
 ];
@@ -235,7 +235,7 @@ fn inserts(u: &x_xir::Unit) -> bool {
 }
 
 /// 程序要用、但命令行上没有放行的东西，一行一样。`console`：直接得到标准输入输出的依赖；没有 `start` 时谁也得不到，是空。
-fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: Option<&[String]>) -> Vec<String> {
+pub(crate) fn not_allowed(units: &[&x_xir::Unit], host: &[String], console: Option<&[String]>) -> Vec<String> {
     let has = |flag: &str, start: &str| host.chunks(2).any(|p| p[0] == flag && p[1].starts_with(start));
     let mut out = Vec::new();
     for u in units {
@@ -282,15 +282,30 @@ const TERMINAL: &str = "std.cli.Terminal";
 const CONSOLE: &str = "std.system.Console";
 
 /// 命令行程序：从哪个工具开始，哪些依赖直接得到终端。
-struct Program {
+pub(crate) struct Program {
     /// `编号.工具`，编号从 1 起，是镜像的顺序。
-    at: String,
+    pub(crate) at: String,
     /// `线全名.键`。
     console: Vec<String>,
 }
 
+impl Program {
+    /// 根包自动放行，但不重复命令行已经写过的。
+    pub(crate) fn automatic(&self, host: &[String]) -> Vec<String> {
+        let asked = |at: &String| host.chunks_exact(2).any(|p| p[0] == "--allow-console" && p[1] == *at);
+        self.console.iter().filter(|at| !asked(at)).cloned().collect()
+    }
+}
+
+pub(crate) fn show_missing(missing: &[String]) {
+    if !missing.is_empty() {
+        eprintln!("this program also needs the following, which does not work until it is allowed; to allow it add:");
+        missing.iter().for_each(|m| eprintln!("  {m}"));
+    }
+}
+
 /// 根包的 `start`（run.md 第 3 节）。根包自己的线直接得到终端，依赖包里的要用户放行。
-fn program(p: &x_sema::Program, units: &[&x_xir::Unit]) -> Option<Program> {
+pub(crate) fn program(p: &x_sema::Program, units: &[&x_xir::Unit]) -> Option<Program> {
     let w = &p.world;
     let (module, strand, tool) = x_sema::start::target(w)?;
     let full = format!("{}.{strand}", x_lower::layout::sym(module));
@@ -332,7 +347,15 @@ fn leave_ctrl_c_to_host() {
 }
 
 /// 放镜像的临时目录，用完删掉。
-struct Images(PathBuf);
+pub(crate) struct Images(pub(crate) PathBuf);
+
+impl Images {
+    pub(crate) fn new() -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("x-images-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: cannot create the directory: {e}", display(&dir)))?;
+        Ok(Self(dir))
+    }
+}
 
 impl Drop for Images {
     fn drop(&mut self) {
@@ -498,14 +521,18 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
     })
 }
 
+pub(crate) fn host() -> Result<PathBuf, String> {
+    let name = format!("xhost{}", std::env::consts::EXE_SUFFIX);
+    let xhost = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
+    xhost.ok_or_else(|| format!("cannot find the host {name} (it should be in the same directory as x)"))
+}
+
 fn start(args: &Args) -> Result<bool, ExitCode> {
     let bad = |why: String| {
         eprintln!("{why}");
         ExitCode::from(2)
     };
-    let name = format!("xhost{}", std::env::consts::EXE_SUFFIX);
-    let xhost = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
-    let xhost = xhost.ok_or_else(|| bad(format!("cannot find the host {name} (it should be in the same directory as x)")))?;
+    let xhost = host().map_err(bad)?;
 
     let xir = x_lower::Options { xir: x_xir::Version::V0_2, ..Default::default() };
     let (p, l, errors) = check_and_lower(&[&args.path], "run", Some(args.pack), xir, Show::Aside)?;
@@ -543,9 +570,7 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
         keep.extend(["--keep-tool".to_string(), format!("{at}.{}={}", t.name, given.dump())]);
     }
 
-    let dir = std::env::temp_dir().join(format!("x-images-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| bad(format!("{}: cannot create the directory: {e}", display(&dir))))?;
-    let images = Images(dir);
+    let images = Images::new().map_err(bad)?;
     let mut paths = Vec::new();
     for u in &units {
         paths.push(image(&images.0, u, &described).map_err(|e| {
@@ -553,16 +578,12 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
             ExitCode::from(1)
         })?);
     }
-    let asked = |at: &String| args.host.chunks(2).any(|p| p[0] == "--allow-console" && p[1] == *at);
-    let console: Vec<String> = program.iter().flat_map(|s| &s.console).filter(|at| !asked(at)).cloned().collect();
+    let console = program.as_ref().map(|s| s.automatic(&args.host)).unwrap_or_default();
     if program.is_none() && args.host.iter().step_by(2).any(|h| h == "--allow-console") {
         return Err(bad("--allow-console only works for a package with start in x.pack, or with xhost itself: without start the terminal carries the commands (spec/run.md section 3)".into()));
     }
     let missing = not_allowed(&units, &args.host, program.is_some().then_some(&console[..]));
-    if !missing.is_empty() {
-        eprintln!("this program also needs the following, which does not work until it is allowed; to allow it add:");
-        missing.iter().for_each(|m| eprintln!("  {m}"));
-    }
+    show_missing(&missing);
 
     if let Some(s) = program {
         let mut cmd = Command::new(xhost);
@@ -610,7 +631,7 @@ fn start(args: &Args) -> Result<bool, ExitCode> {
 }
 
 /// 编译一根线，工具说明照 `x build` 的样子放在旁边（宿主检查参数时要用）。
-fn image(dir: &Path, u: &x_xir::Unit, described: &[x_lower::tools::StrandTools]) -> Result<PathBuf, String> {
+pub(crate) fn image(dir: &Path, u: &x_xir::Unit, described: &[x_lower::tools::StrandTools]) -> Result<PathBuf, String> {
     let path = dir.join(format!("{}.xs", u.name));
     let doc = crate::tool_doc(u, described);
     x_codegen::build_with_tools(u, &path, doc.as_deref().map(str::as_bytes)).map_err(|e| format!("{}: compiling failed: {e:#}", u.name))?;
