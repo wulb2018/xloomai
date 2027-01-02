@@ -390,7 +390,9 @@ impl Call<'_> {
                             return Err("the provider was replaced or broke".into());
                         }
                     }
-                    let mut undo = Call::new(Vm::get(&inner, id)?);
+                    let vm = Vm::get(&inner, id)?;
+                    let _undoing = vm.heap.live.undoing();
+                    let mut undo = Call::new(vm);
                     undo.undo = true;
                     if undo
                         .drive(pc, Args::Entry(this, args, ret), &mut Chain::default())

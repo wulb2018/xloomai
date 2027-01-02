@@ -1,4 +1,5 @@
-//! 每个运行时一份。线申请新块时先计入，放不下就退回。
+//! 每个运行时一份。申请新块时一起检查额度和更新用量。
+//! 撤销期间，这个运行时的所有线只计数，最后一次撤销结束后恢复上限。
 //! Rust 宿主的 Owner 仍只计数，不拒绝申请。存盘副本独立计数且不限额，
 //! 避免线用掉一半以上额度时无法保存。检查回收情况时两份一起看。
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -7,7 +8,17 @@ use std::sync::Arc;
 pub(crate) struct Meter {
     live: Arc<AtomicUsize>,
     limit: AtomicUsize,
+    undoing: AtomicUsize,
     copies: Option<Arc<Meter>>,
+}
+
+#[must_use]
+pub(crate) struct Undoing(Arc<Meter>);
+
+impl Drop for Undoing {
+    fn drop(&mut self) {
+        self.0.undoing.fetch_sub(1, Relaxed);
+    }
 }
 
 impl Meter {
@@ -16,22 +27,27 @@ impl Meter {
             Arc::new(Self {
                 live: Arc::new(AtomicUsize::new(0)),
                 limit: AtomicUsize::new(usize::MAX),
+                undoing: AtomicUsize::new(0),
                 copies,
             })
         };
         make(Some(make(None)))
     }
 
+    pub fn undoing(self: &Arc<Self>) -> Undoing {
+        self.undoing.fetch_add(1, Relaxed);
+        Undoing(self.clone())
+    }
+
     pub fn take(&self, n: usize) -> Result<(), String> {
-        let before = self
-            .live
-            .fetch_update(Relaxed, Relaxed, |used| used.checked_add(n));
-        let limit = self.limit.load(Relaxed);
-        if let Ok(used) = before {
-            if used + n <= limit {
-                return Ok(());
-            }
-            self.give(n);
+        let mut limit = usize::MAX;
+        let result = self.live.fetch_update(Relaxed, Relaxed, |used| {
+            limit = self.limit.load(Relaxed);
+            let total = used.checked_add(n)?;
+            (total <= limit || self.undoing.load(Relaxed) != 0).then_some(total)
+        });
+        if result.is_ok() {
+            return Ok(());
         }
         if limit == usize::MAX {
             return Err("the strand is out of memory".into());
@@ -76,6 +92,30 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_resumes_after_the_last_undo() {
+        let meter = Meter::new();
+        meter.set_limit(8);
+        meter.take(7).unwrap();
+        assert!(meter.take(2).is_err());
+        meter.take(1).unwrap();
+
+        let first = meter.undoing();
+        let second = meter.undoing();
+        meter.take(4).unwrap();
+        drop(first);
+        meter.take(4).unwrap();
+        assert!(meter.take(usize::MAX).is_err());
+        assert_eq!(meter.live(), 16);
+
+        drop(second);
+        assert!(meter.take(1).is_err());
+        meter.give(9);
+        meter.take(1).unwrap();
+        assert_eq!(meter.live(), 8);
+        meter.give(8);
+    }
 
     #[test]
     fn quota_returns_after_failure_and_copies_do_not_consume_it() {

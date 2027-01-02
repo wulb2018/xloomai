@@ -43,7 +43,7 @@
 | `--locked`、`--offline` | 同 `x build` |
 | `--allow-net`、`--allow-key`、`--allow-read`、`--allow-write`、`--allow-program`、`--allow-project`、`--allow-manage`、`--allow-reweave`、`--allow-insert`、`--key-group`、`--listen`、`--state`、`--versions`、`--wait-ms` | 每个后面一个值，原样交给宿主，写在哪里都行 |
 
-- `--stack 大小`、`--memory 大小`：每个线程的栈（1m 到 1g，默认 16m），所有线一共能用的内存（默认不限）。大小写成数字加 `k`、`m`、`g`，按 1024 算。栈用完时断线，原因是 `stack overflow`；内存超过上限时要内存的那根线断线。`--memory` 不算宿主自己的缓冲、栈和存盘时复制的那一份。
+- `--stack 大小`、`--memory 大小`：每个线程的栈（1m 到 1g，默认 16m），所有线一共能用的内存（默认不限）。大小写成数字加 `k`、`m`、`g`，按 1024 算。栈用完时断线，原因是 `stack overflow`；内存超过上限时要内存的那根线断线。`--memory` 不算宿主自己的缓冲、栈和存盘时复制的那一份。撤销做过的事时不受这个上限管。
 
 程序声明了要用、命令行上没有放行的网址、key、文件夹、程序，还有装插件的目录（`reweave { insert ... }`），启动时列出来，连同要加的选项。
 
