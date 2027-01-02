@@ -12,6 +12,7 @@
 - 新模块 `std.bigint`（多大都放得下的整数）和 `std.decimal`（没有误差的小数，算钱用）。
 - 新模块 `std.args`（读命令行参数，自动写帮助）和 `std.cli`（颜色、进度条、表格，终端接口 `Terminal`）。测试用的假终端 `testing.FakeTerminal`。
 - 命令行程序：`x.pack` 里写 `start 线名.工具`，用 `x run 目录 -- 参数...` 运行。示例 [pick](examples/pick/README.md) 从标准输入里挑出有某段文字的行。
+- `cli.Terminal` 从缓冲里读取时不再逐行送出输出，处理大文件更快。等输入前仍会送出提示语。
 - `x run` 和 `xhost` 能提供更多系统接口：`cli.Terminal`、`system.Console`、`system.Clock`、`system.Events`、`os.Environment`、`os.Files`、`os.Directory`、`os.Changes`、`os.Sessions`。要新加的选项 `--allow-console`、`--allow-env`，或者原来的 `--allow-read` 这些放行。用了 `std.text` 新函数的镜像，旧的 `xhost` 运行不了。
 
 工具：
