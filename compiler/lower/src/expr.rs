@@ -116,6 +116,50 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         self.coerce(v, &from, to)
     }
 
+    /// 只提前选主人，不提前求位置。线的字段和可变接收者要等到提交时才分配。
+    pub fn outer_local(&self, e: &Expr) -> Option<crate::body::Bind> {
+        if self.rounds.is_empty() {
+            return None;
+        }
+        let b = self.lookup(crate::steady::root(self, e)?)?;
+        (b.mutable && b.level < self.rounds.len() && !matches!(b.local, crate::body::Local::Recv { .. })).then_some(b)
+    }
+
+    pub fn towards(&mut self, dest: Option<Own>, e: &Expr, ty: &Ty) -> V {
+        match dest {
+            Some(own) => V::fresh(self.value_in(own, e, ty)),
+            None => self.expr_to(e, ty),
+        }
+    }
+
+    /// 构造位置直接用目标主人。普通调用、转换仍在当前主人下求值，再带出去。
+    fn value_in(&mut self, own: Own, e: &Expr, ty: &Ty) -> Val {
+        let dest = Some(own);
+        if self.cx.tys.has_heap(ty) && self.ty_of(e) == *ty && self.want_of(e).is_none_or(|w| w == *ty) {
+            let was = self.mark(e.pos);
+            let v = match &e.kind {
+                ExprKind::Paren(x) => Some(self.value_in(own, x, ty)),
+                ExprKind::List(xs) => Some(self.list_lit(xs, ty, dest).v),
+                ExprKind::Record { fields, rest, .. } => Some(self.record_lit(fields, rest.as_deref(), ty, dest).v),
+                ExprKind::If { arms, else_ } => Some(self.if_value(arms, else_, ty, dest).v),
+                ExprKind::Match { scrutinee, arms } => Some(self.match_(scrutinee, arms, Some(ty), dest).v),
+                ExprKind::Call { .. } => match self.cx.typed.calls.get(&key(e)) {
+                    Some(Callee::Variant { .. } | Callee::Distinct(_)) => Some(self.call(e, ty, dest).v),
+                    Some(Callee::Prelude(n)) if matches!(n.as_str(), "some" | "ok" | "err" | "copy") =>
+                        Some(self.call(e, ty, dest).v),
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.b.at = was;
+            if let Some(v) = v {
+                return v;
+            }
+        }
+        let v = self.expr_to(e, ty);
+        self.placed(own, v, ty)
+    }
+
     pub fn expr(&mut self, e: &Expr) -> V {
         let ty = self.ty_of(e);
         let was = self.mark(e.pos);
@@ -156,16 +200,16 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::SelfRef => V::z(),
             ExprKind::Name(n) => self.name(e, n, ty),
             ExprKind::Paren(x) => self.expr(x),
-            ExprKind::List(xs) => self.list_lit(xs, ty),
-            ExprKind::Record { fields, rest, .. } => self.record_lit(fields, rest.as_deref(), ty),
+            ExprKind::List(xs) => self.list_lit(xs, ty, None),
+            ExprKind::Record { fields, rest, .. } => self.record_lit(fields, rest.as_deref(), ty, None),
             ExprKind::Lambda { .. } => self.unsupported(e.pos, "a lambda can only be passed to a built-in method of a list", ty),
-            ExprKind::If { arms, else_ } => self.if_value(arms, else_, ty),
+            ExprKind::If { arms, else_ } => self.if_value(arms, else_, ty, None),
             ExprKind::Match { scrutinee, arms } => {
                 let r = ty.clone();
-                self.match_(scrutinee, arms, Some(&r))
+                self.match_(scrutinee, arms, Some(&r), None)
             }
             ExprKind::Field { base, name } => self.field(e, base, &name.name, ty),
-            ExprKind::Call { .. } => self.call(e, ty),
+            ExprKind::Call { .. } => self.call(e, ty, None),
             ExprKind::Index { base, args } => self.index(e, base, args, ty),
             ExprKind::Try { inner, context } => {
                 if let Some(c) = context {
@@ -466,18 +510,18 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 字面量：列表、记录、字符串
 
-    fn list_lit(&mut self, xs: &[Expr], ty: &Ty) -> V {
-        self.new_list(xs.len(), ty, |fl, k, et| fl.expr_to(&xs[k], et))
+    fn list_lit(&mut self, xs: &[Expr], ty: &Ty, dest: Option<Own>) -> V {
+        self.new_list(xs.len(), ty, dest, |fl, k, et| fl.towards(dest, &xs[k], et))
     }
 
-    fn new_list(&mut self, len: usize, ty: &Ty, mut item: impl FnMut(&mut Self, usize, &Ty) -> V) -> V {
+    fn new_list(&mut self, len: usize, ty: &Ty, dest: Option<Own>, mut item: impl FnMut(&mut Self, usize, &Ty) -> V) -> V {
         let Ty::List(et) = self.cx.tys.strip(ty) else { return V::z() };
         let et = (*et).clone();
         if len == 0 {
             return V::fresh(Val::S(self.b.null()));
         }
         let i = self.cx.tys.info(&et);
-        let owner = self.owner();
+        let owner = self.own_value(dest.unwrap_or(self.own));
         let n = self.b.i64(len as i128);
         let sz = self.b.i64(i128::from(i.size()));
         let al = self.b.i64(i128::from(i.align()));
@@ -501,7 +545,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         Some(self.declared_value(d.file, subst, x, ty))
     }
 
-    fn record_lit(&mut self, fields: &[(x_syntax::ast::Ident, Expr)], rest: Option<&Expr>, ty: &Ty) -> V {
+    fn record_lit(&mut self, fields: &[(x_syntax::ast::Ident, Expr)], rest: Option<&Expr>, ty: &Ty, dest: Option<Own>) -> V {
         let st = self.cx.tys.strip(ty);
         let info = self.cx.tys.info(&st);
         let Shape::Record(fs) = info.shape.clone() else { return V::z() };
@@ -518,17 +562,17 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let a = self.b.padd(base, f.off as i64);
                 let part = V { v: self.load_val(a, &f.ty), place: old.place, fresh: old.fresh };
                 let v = self.steady(part, x, &f.ty, |me| me.changed_by(fields.iter().map(|(_, e)| e)));
-                let val = self.owned(v, &f.ty);
+                let val = self.placed(dest.unwrap_or(self.own), v, &f.ty);
                 let a = self.b.padd(s, f.off as i64);
                 self.store_val(a, val, &f.ty);
             }
         }
         for (i, f) in fs.iter().enumerate() {
             let v = if let Some((_, x)) = fields.iter().find(|(n, _)| n.name == f.name) {
-                self.expr_to(x, &f.ty)
+                self.towards(dest, x, &f.ty)
             } else if rest.is_none() {
                 let Some(v) = self.field_default(&st, i, &f.ty) else { continue };
-                v
+                if let Some(o) = dest { V::fresh(self.placed(o, v, &f.ty)) } else { v }
             } else {
                 continue;
             };
@@ -1089,7 +1133,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 调用
 
-    fn call(&mut self, e: &Expr, ty: &Ty) -> V {
+    fn call(&mut self, e: &Expr, ty: &Ty, dest: Option<Own>) -> V {
         let ExprKind::Call { callee, args } = &e.kind else { return V::z() };
         let who = self.cx.typed.calls.get(&key(e)).cloned();
         match who {
@@ -1143,7 +1187,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let ExprKind::Field { base, .. } = &callee.kind else { return self.dummy(ty) };
                 self.builtin(base, &n, args, ty, e.pos)
             }
-            Some(Callee::Prelude(n)) => self.prelude(&n, args, ty, e.pos),
+            Some(Callee::Prelude(n)) => self.prelude(&n, args, ty, e.pos, dest),
             Some(Callee::Variant { name, .. }) => {
                 let Some(vi) = self.cx.tys.variant_index(ty, &name) else { return self.dummy(ty) };
                 let fields = match &self.cx.tys.info(ty).shape {
@@ -1157,7 +1201,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 for (k, (pn, pt)) in params.iter().enumerate() {
                     let v = match arg_for(args, &params, k) {
                         Some(a) => {
-                            let v = self.expr_to(a, pt);
+                            let v = self.towards(dest, a, pt);
                             self.check_written(v.v, pt, written.get(k), &format!("`{pn}` of `{name}`"));
                             self.owned(v, pt)
                         }
@@ -1170,7 +1214,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             Some(Callee::Distinct(_)) => match args.first() {
                 Some(a) => {
                     let base = self.cx.tys.strip(ty);
-                    let v = self.expr_to(&a.value, &base);
+                    let v = self.towards(dest, &a.value, &base);
                     let written = self.written_base(ty);
                     let name = if let Ty::Adt(id, _) = ty { id.name.clone() } else { "value".into() };
                     self.check_written(v.v, &base, written.as_ref(), &format!("`{name}`"));
@@ -1469,20 +1513,20 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
 
     // ------------------------------------------------------------ 预置函数
 
-    fn prelude(&mut self, n: &str, args: &[Arg], ty: &Ty, pos: Pos) -> V {
+    fn prelude(&mut self, n: &str, args: &[Arg], ty: &Ty, pos: Pos, dest: Option<Own>) -> V {
         let a0 = args.first().map(|a| &a.value);
         match n {
             "choice.all" => {
                 let Ty::List(et) = ty else { return self.dummy(ty) };
                 let info = self.cx.tys.info(et);
                 let Shape::Tagged { variants, .. } = &info.shape else { return self.dummy(ty) };
-                self.new_list(variants.len(), ty, |fl, k, et| V::fresh(fl.make_tagged(et, k as i128, &[])))
+                self.new_list(variants.len(), ty, None, |fl, k, et| V::fresh(fl.make_tagged(et, k as i128, &[])))
             }
             "some" => {
                 let Ty::Opt(x) = ty else { return self.dummy(ty) };
                 let x = (**x).clone();
                 let v = match a0 {
-                    Some(a) => self.expr_to(a, &x),
+                    Some(a) => self.towards(dest, a, &x),
                     None => self.dummy(&x),
                 };
                 let val = self.owned(v, &x);
@@ -1492,7 +1536,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
                 let Ty::Res(t, e) = ty else { return self.dummy(ty) };
                 let (inner, tag) = if n == "ok" { ((**t).clone(), 0) } else { ((**e).clone(), 1) };
                 let v = match a0 {
-                    Some(a) => self.expr_to(a, &inner),
+                    Some(a) => self.towards(dest, a, &inner),
                     None => self.dummy(&inner),
                 };
                 let val = self.owned(v, &inner);
@@ -1514,7 +1558,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             "copy" => match a0 {
                 Some(a) => {
                     let v = self.expr_to(a, ty);
-                    V::fresh(self.clone_val(v.v, ty))
+                    V::fresh(if let Some(own) = dest {
+                        let owner = self.own_value(own);
+                        self.clone_val_to(owner, v.v, ty)
+                    } else {
+                        self.clone_val(v.v, ty)
+                    })
                 }
                 None => self.dummy(ty),
             },
@@ -2153,8 +2202,9 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         let at = self.indexes(base);
         let key = self.expr_to(ka, k);
         let key = self.steady(key, ka, k, |me| me.changed_by(args[1]));
+        let dest = self.outer_local(base).map(|b| self.level_own(b.level));
         let value = match args[1] {
-            Some(a) if n == "insert" => Some(self.expr_to(a, v)),
+            Some(a) if n == "insert" => Some(self.towards(dest, a, v)),
             _ => None,
         };
         let Some(p) = self.place_at(base, &mut at.into_iter()) else { return self.unsupported(pos, "changing a map that is not in a variable", ty) };
@@ -2163,7 +2213,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(value.v, v, arg_of(Some(a), "Map", 1), &format!("the value put into `{what}`"));
         }
         if let Some(value) = value {
-            self.map_put(p, key, value, k, v);
+            self.map_put(p, key, value, k, v, dest.is_some());
             return V::z();
         }
         let hdr = self.b.load(MType::Ptr, p.addr, 0);
@@ -2214,12 +2264,12 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     }
 
     /// 整项赋值、insert 和 update 共用。换值时保留原来的键和插入顺序。
-    pub fn map_put(&mut self, p: PlaceV, key: V, value: V, k: &Ty, v: &Ty) {
+    pub fn map_put(&mut self, p: PlaceV, key: V, value: V, k: &Ty, v: &Ty, built: bool) {
         let hdr = self.b.load(MType::Ptr, p.addr, 0);
         let (m, i, has) = self.map_lookup(hdr, key, k, v);
         // insert：键已经在时只换值，位置不变。
         let o = self.own_value(p.own);
-        let val = self.placed(p.own, value, v);
+        let val = if built { value.v } else { self.placed(p.own, value, v) };
         let old = self.b.blk("replace");
         let new = self.b.blk("add");
         let end = self.b.blk("inserted");
@@ -2285,7 +2335,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             self.check_written(key.v, k, arg_of(Some(&a), "Map", 0), &format!("the key put into `{what}`"));
             self.check_written(result.v, v, arg_of(Some(&a), "Map", 1), &format!("the value put into `{what}`"));
         }
-        self.map_put(p, key, result, k, v);
+        self.map_put(p, key, result, k, v, false);
         V::z()
     }
 
@@ -2985,6 +3035,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
     /// 修改列表的方法，返回结果和列表的地址。先求参数，再算位置：参数里的调用可能让列表换了存放的地方。
     #[allow(clippy::too_many_arguments)]
     fn list_mutate(&mut self, base: &Expr, et: &Ty, n: &str, a0: Option<&Expr>, item: Option<&Expr>, ty: &Ty, written: Option<(&Type, &str)>) -> Option<(V, Value)> {
+        let dest = self.outer_local(base).map(|b| self.level_own(b.level));
         // 放进来的一项满足列表的类型上写的限制。
         let check = |me: &mut Self, v: Val| {
             if let Some((a, what)) = written {
@@ -2997,11 +3048,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
         match n {
             "push" => {
                 let at = self.indexes(base);
-                let v = self.expr_to(a0?, et);
+                let v = self.towards(dest, a0?, et);
                 check(self, v.v);
                 let p = self.place_at(base, &mut at.into_iter())?;
                 let o = self.own_value(p.own);
-                let val = self.placed(p.own, v, et);
+                let val = if dest.is_some() { v.v } else { self.placed(p.own, v, et) };
                 let slot = self.growing(p, |me| me.call_rt("x.rt.list_push", &[o, p.addr, sz, al], &[MType::Ptr])[0]);
                 self.store_val(slot, val, et);
                 Some((V::z(), p.addr))
@@ -3009,11 +3060,11 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             "insert" => {
                 let at = self.indexes(base);
                 let Val::S(i) = self.expr_to(a0?, &Ty::Int(IntK::I64)).v else { return None };
-                let v = self.expr_to(item?, et);
+                let v = self.towards(dest, item?, et);
                 check(self, v.v);
                 let p = self.place_at(base, &mut at.into_iter())?;
                 let o = self.own_value(p.own);
-                let val = self.placed(p.own, v, et);
+                let val = if dest.is_some() { v.v } else { self.placed(p.own, v, et) };
                 let slot = self.growing(p, |me| me.call_rt("x.rt.list_insert", &[o, p.addr, i, sz, al], &[MType::Ptr])[0]);
                 self.store_val(slot, val, et);
                 Some((V::z(), p.addr))
