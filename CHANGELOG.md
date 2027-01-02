@@ -4,6 +4,7 @@
 
 语言和标准库：
 
+- `if` 可以选值，如 `if member { 80 } else { 100 }`。`if const`、`while const` 可以直接取出 `Option` 里的值。
 - 位运算：`&` `|` `^` `~` `<<` `>>`，整数的 `count_ones`、`leading_zeros`、`trailing_zeros`、`rotate_left`、`rotate_right`，还有 `checked_*`、`wrapping_*` 和 `wrap_to[U8](x)`。位移和 `&` 这些混着写时要加括号。
 - `match` 可以写范围 `1..=9`、几个值 `1 | 2`、条件 `if`、列表 `[first, ..]`，也能直接对文字、字符和数字用。
 - 列表、表、文字、`Option`、`Result` 多了三十多个方法，例如 `slice`、`chunks`、`enumerate`、`filter_map`、`sorted_with`、`entries`、`trim_start`、`map`、`and_then`、`ok_or`。`Bytes` 可以写 `b[i]`。
@@ -20,6 +21,7 @@
 
 - 命令行程序能做成一个文件：`x build 目录 --exe 文件`。发给别人就能运行，对方不用装 X。现在只能在 Windows 上做。
 - 执行线代码的线程默认有 16 MiB 栈。`xhost`、`x run` 和 `x build --exe` 可以用 `--stack` 设置每个线程的栈大小，用 `--memory` 限制所有线合用的内存。
+- Linux x86_64 安装包最低要求调整为内核 4.18、glibc 2.28，内置 OpenSSL。Windows x64 安装包最低要求为 Windows 10 1809 或 Windows Server 2019。
 - 栈快用完时报 `stack overflow`，不再报成非法指令。
 - 报错、提示、用法说明和 `x new` 生成的文字都改成英文。编号、`--json` 的字段名和退出码不变。
 - 语言服务器 `x lsp`：补全列出 `resource`、`remote`、`many`、`len`、`limit`、`quiet` 等上下文词；`reweave` 的大括号里给出 `replace`、`insert`、`retire`；膜里给出 `at`、`read`、`write`、`layered`、`shared`。

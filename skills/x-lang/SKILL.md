@@ -119,7 +119,8 @@ test "出错的情况" {
 | `a && b \|\| c`、`!a` | `(a and b) or c`、`not a`。`and` 和 `or` 混用也要加括号 |
 | `"a" + b` | 只能插值：`"a\{b}"` |
 | `"\{m.get("k")}"` | 插值里不能再有字符串，先 `const v = ...` 再插 |
-| `if` 当表达式、`a ? b : c` | `if` 只是语句，没有值。要值就用 `match`，写法见表后的例子；或者先 `var` 再 `set` |
+| `a ? b : c` | `if a { b } else { c }`，必须有 `else`，每个分支正好一个表达式 |
+| `if let`、`while let` | 对 `Option` 写 `if const x = value {` 或 `while const x = xs.pop() {`，块里用只读的 `x` |
 | `if a { return 1 }` 写一行 | 一行只写一件事，大括号里必须换行 |
 | `s`（换行）`.trim()` | 不能在 `.` 前换行。拆成几个 `const`，或写在一行里 |
 | `for k, v in map`、`map[k]` | `for k in m.keys()`，取值用 `m.get(k)`，得到 `Option` |
@@ -136,18 +137,11 @@ test "出错的情况" {
 | 名字用中文 | 只能是英文字母、数字、下划线；中文写在字符串和注释里 |
 | `pub tool`、线里写 `pub fn` | 线的成员都不写 `pub`。工具本来就公开；给别的线用的函数写进接口，用 `give` 提供 |
 
-按条件得到一个值，每种情况单独一行：
+按条件得到一个值：
 
 ```x
 fn shipping(member: Bool, total: I64) -> I64 {
-    const base = match member {
-        true => 0
-        false => 800
-    }
-    return match total >= 9900 {
-        true => 0
-        false => base
-    }
+    return if member or total >= 9900 { 0 } else { 800 }
 }
 ```
 

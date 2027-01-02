@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 由 pack.sh 在 WSL 里运行：编译 Linux 版并打包。参数：准备好的目录、包的名字、放到哪里。
+# 用法：linux.sh <源码包> <提交号> <放结果的目录>
 set -euo pipefail
 # 编译会在 WSL 里留下几个 GB 的文件缓存，不还给 Windows。放进单独的一组，限制大小，做完放掉。做法和 tests/runner/linux.sh 一样。
 if [ -z "${X_LINUX_SCOPE:-}" ] && [ "$(id -u)" = 0 ] && [ -d /run/systemd/system ] && grep -qi microsoft /proc/version; then
@@ -14,40 +14,39 @@ if [ -n "${X_LINUX_SCOPE:-}" ]; then
     }
     trap give_back EXIT
 fi
-stage="$1" name="$2" out="$3" here="$(cd "$(dirname "$0")" && pwd)"
-command -v cargo >/dev/null || source "$HOME/.cargo/env"
 
-cache="$HOME/.cache/xloom-release"
-mkdir -p "$cache"
-work=$(mktemp -d "$cache/stage.XXXXXXXX")
+if [[ $# != 3 || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'usage: linux.sh <source.tar> <commit> <output directory>' >&2
+    exit 2
+fi
+engine=${X_CONTAINER:-}
+if [[ -z $engine ]]; then
+    engine=$(command -v docker || command -v podman) || {
+        echo 'docker or podman is needed to build the Linux package' >&2
+        exit 1
+    }
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+sdk="$here/linux-sdk"
+digest=$(sha256sum < "$sdk/Containerfile")
+image="x-linux-sdk:${digest:0:12}"
+if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
+    "$engine" build -t "$image" -f "$sdk/Containerfile" "$sdk"
+fi
+
+cache="$HOME/.cache/xloom-release/cargo"
+mkdir -p "$cache" "$3"
+source_tar=$(realpath -e "$1")
+work=$(mktemp -d)
 cleanup() {
     rm -rf -- "${work:?}"
     if [ -n "${X_LINUX_SCOPE:-}" ]; then give_back; fi
 }
 trap cleanup EXIT
-export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
-mkdir -p "$work/source" "$work/pack"
-# -m：时间写成现在，不然 cargo 看到提交时间比上次编译早，会以为没有改过。
-tar -xm -C "$work/source" -f "$stage/source.tar"
-cd "$work/source"
-rustc -V > "$stage/linux.rustc"
-s=$'\x1f'
-CARGO_TARGET_DIR="$work/target" \
-    CARGO_PROFILE_RELEASE_STRIP=symbols \
-    CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$work/source=x${s}--remap-path-prefix=$work/target=build${s}--remap-path-prefix=$HOME/.cargo/registry/src=crates${s}--remap-path-prefix=$(rustc --print sysroot)=rust" \
-    cargo build --release --locked --offline --target x86_64-unknown-linux-gnu -p x -p xhost -p xtest
-
-cp -r "$stage/$name" "$work/pack/"
-bash "$here/licenses.sh" "$work/source" "$work/pack/$name" x86_64-unknown-linux-gnu
-cd "$work/pack"
-# Windows 的磁盘上所有文件都像是可以运行的，这里改回来。
-find "$name" -type d -exec chmod 755 {} +
-find "$name" -type f -exec chmod 644 {} +
-for p in x xhost xtest; do install -m 755 "$work/target/x86_64-unknown-linux-gnu/release/$p" "$name/"; done
-
-# README 里写的系统要求要和程序实际需要的一致。
-# 标着 WEAK 的是有就用、没有也行的。
-need=$(for p in x xhost xtest; do readelf -V "$name/$p"; done | grep 'Name: GLIBC_' | grep -v WEAK | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
-grep -q "glibc ${need#GLIBC_} " "$name/README.md" || { echo "the programs need $need, but the README says otherwise; update tools/release/docs.js" >&2; exit 1; }
-
-tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$out/$name.tar.gz" "$name"
+args=(run --rm --security-opt label=disable
+    -e "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}" -e "X_COMMIT=$2"
+    -v "$cache:/root/.cargo" -v "$source_tar:/in/source.tar:ro"
+    -v "$here:/tools:ro" -v "$work:/out")
+"$engine" "${args[@]}" "$image" bash /tools/linux-build.sh fetch
+"$engine" "${args[@]}" --network none "$image" bash /tools/linux-build.sh build
+cp "$work/linux-bin.tar" "$3/linux-bin.tar"

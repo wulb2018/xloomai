@@ -97,6 +97,7 @@ impl<'w> Cx<'_, '_, 'w> {
                     _ => false,
                 }
             }
+            ExprKind::If { arms, else_ } => arms.iter().all(|(_, x)| new(self, x)) && new(self, else_),
             ExprKind::Match { arms, .. } => arms.iter().all(|a| match &a.body {
                 ArmBody::Expr(x) => new(self, x),
                 ArmBody::Block(_) => true,
@@ -145,6 +146,12 @@ impl<'w> Found<'w> {
     }
 
     fn arms(&mut self, e: &'w Expr) {
+        if let ExprKind::If { arms, else_ } = &e.kind {
+            for (_, x) in arms {
+                self.arms(x);
+            }
+            self.arms(else_);
+        }
         if let ExprKind::Match { arms, .. } = &e.kind {
             for a in arms {
                 match &a.body {

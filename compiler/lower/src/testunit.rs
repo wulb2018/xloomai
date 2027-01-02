@@ -466,6 +466,7 @@ pub fn text(e: &Expr) -> String {
         ExprKind::Lambda { params, body } => {
             format!("|{}| {}", params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "), text(body))
         }
+        ExprKind::If { .. } => "if … { … }".into(),
         ExprKind::Match { scrutinee, .. } => format!("match {} {{ … }}", text(scrutinee)),
         ExprKind::Field { base, name } => format!("{}.{}", text(base), name.name),
         ExprKind::Call { callee, args } => {

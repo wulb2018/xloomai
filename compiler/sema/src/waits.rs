@@ -208,7 +208,7 @@ impl<'a> Scan<'a> {
             }
             StmtKind::If { arms, else_ } => {
                 for (c, b) in arms {
-                    self.expr(c);
+                    self.expr(c.value());
                     self.block(b);
                 }
                 if let Some(b) = else_ {
@@ -226,7 +226,7 @@ impl<'a> Scan<'a> {
                 }
             }
             StmtKind::While { cond, body } => {
-                self.expr(cond);
+                self.expr(cond.value());
                 self.block(body);
             }
             StmtKind::Trial { body, otherwise } => {
@@ -310,6 +310,13 @@ impl<'a> Scan<'a> {
                 self.lambda += 1;
                 self.expr(body);
                 self.lambda -= 1;
+            }
+            ExprKind::If { arms, else_ } => {
+                for (c, x) in arms {
+                    self.expr(c.value());
+                    self.expr(x);
+                }
+                self.expr(else_);
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);

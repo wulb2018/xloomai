@@ -111,7 +111,7 @@ fn observe(case: &str, both: &std::sync::Barrier) -> Value {
         }
         "cancel" => {
             let error = result.unwrap_err();
-            assert!(error.contains("取消"), "{error}");
+            assert!(error.contains("cancelled"), "{error}");
             assert_eq!(call(false, LIMIT).unwrap(), normal);
             json!("cancelled")
         }
@@ -121,7 +121,7 @@ fn observe(case: &str, both: &std::sync::Barrier) -> Value {
                 json!("revoked")
             }
             Err(error) => {
-                assert!(error.contains("取消"), "{error}");
+                assert!(error.contains("cancelled"), "{error}");
                 json!("revoked")
             }
         },

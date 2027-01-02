@@ -19,7 +19,18 @@ fn first_or_zero(xs: List[I64]) -> I64 {
 }
 ```
 
-There are five ways to handle it:
+```x 语句
+var jobs = [1, 2]
+const first = if const n = jobs.first() { n } else { 0 }
+log("\{first}")
+while const job = jobs.pop() {
+    log("\{job}")
+}
+```
+
+Use `if const` or `while const` to take a value out of an `Option`. Only `some` enters the branch. The name is read-only and visible only in that branch. The loop evaluates the condition again on each iteration and stops at `none`.
+
+Other ways to handle an `Option` include the following.
 
 - `const x = ... else { ... }` runs the block when the value is missing. The block must end by leaving, with `return`, `break`, `continue` or `fail`.
 - `unwrap_or(default)` falls back to a default.

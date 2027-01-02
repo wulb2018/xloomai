@@ -5,6 +5,7 @@
 //! 遇到意料之外的结构返回 `None`，由调用者报告为格式化器的缺陷。
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use x_syntax::lexer::{lex_fragment, Lexed};
 use x_syntax::parser::is_upper_camel;
@@ -59,6 +60,7 @@ pub enum Kind {
     List,
     /// 记录字面量。
     Record,
+    IfValue,
     /// 分组的圆括号；内容按运算符分成几项。
     Paren,
     /// 不折的括号：类型参数、下标、模式、接收者。
@@ -74,7 +76,7 @@ pub struct Group {
     pub kind: Kind,
     pub body: Body,
     /// 是不是折开的。建树时按源码定下必须折开的，排版时再按宽度补上。
-    pub broken: Cell<bool>,
+    pub broken: Rc<Cell<bool>>,
 }
 
 #[derive(Debug)]
@@ -131,7 +133,7 @@ impl Group {
     pub fn breakable(&self) -> bool {
         match &self.body {
             Body::Items(b) => match self.kind {
-                Kind::Args | Kind::List | Kind::Record => !b.items.is_empty(),
+                Kind::Args | Kind::List | Kind::Record | Kind::IfValue => !b.items.is_empty(),
                 Kind::Paren => b.items.len() > 1,
                 _ => false,
             },
@@ -216,7 +218,7 @@ impl Source {
     /// 插值里的表达式：只有一行。
     fn fragment(&self) -> Option<Vec<Node>> {
         let mut b = Builder { s: self, p: 0, last_line: 0 };
-        let nodes = b.code_line(false)?;
+        let nodes = b.code_line(false, true)?;
         (matches!(b.peek_tok(), None | Some(Tok::Eof)) && !nodes.iter().any(|n| n.hard_in(self))).then_some(nodes)
     }
 }
@@ -357,6 +359,8 @@ struct Ctx {
     pattern: bool,
     /// 已经读到、还没遇到块的 `match`、`together`、`reweave`。
     pending: Vec<Kw>,
+    // 同一个 if 表达式的各分支共用一个折行标志。条件里可以再套 if。
+    branches: Vec<Rc<Cell<bool>>>,
 }
 
 impl Builder<'_> {
@@ -430,7 +434,7 @@ impl Builder<'_> {
                         LineKind::Doc(i)
                     }
                     _ => {
-                        let mut nodes = self.code_line(arms)?;
+                        let mut nodes = self.code_line(arms, false)?;
                         let tail = match nodes.last() {
                             Some(Node::Comment(c)) => Some(*c),
                             _ => None,
@@ -447,7 +451,7 @@ impl Builder<'_> {
     }
 
     /// 读一个逻辑行，连同结尾的 `NL`。
-    fn code_line(&mut self, arm: bool) -> Option<Vec<Node>> {
+    fn code_line(&mut self, arm: bool, fragment: bool) -> Option<Vec<Node>> {
         let mut ctx = Ctx { pattern: arm, ..Ctx::default() };
         let mut k = self.p;
         while let Some(Elem::Tok(i)) = self.s.order.get(k) {
@@ -473,11 +477,11 @@ impl Builder<'_> {
             if self.peek().is_none() {
                 return Some(out);
             }
-            out.push(self.node(&mut ctx)?);
+            out.push(self.node(&mut ctx, !fragment && out.is_empty())?);
         }
     }
 
-    fn node(&mut self, ctx: &mut Ctx) -> Option<Node> {
+    fn node(&mut self, ctx: &mut Ctx, line_start: bool) -> Option<Node> {
         let i = match self.peek()? {
             Elem::Comment(c) => {
                 self.bump();
@@ -493,6 +497,21 @@ impl Builder<'_> {
                 }
                 let header = ctx.header.take();
                 let owner = ctx.pending.pop();
+                if matches!(owner, Some(Kw::If | Kw::Else)) {
+                    let Node::Group(mut g) = self.items(i, Kind::IfValue)? else { return None };
+                    let flag = ctx.branches.last()?;
+                    if g.broken.get() {
+                        flag.set(true);
+                    }
+                    g.broken = flag.clone();
+                    if owner == Some(Kw::Else) {
+                        ctx.branches.pop();
+                    } else {
+                        let next = if self.s.toks.get(g.close + 2).is_some_and(|t| t.tok == Tok::Kw(Kw::If)) { Kw::If } else { Kw::Else };
+                        ctx.pending.push(next);
+                    }
+                    return Some(Node::Group(g));
+                }
                 self.block(i, owner, header == Some(Kw::Strand))
             }
             Tok::P(P::LParen) => {
@@ -512,6 +531,11 @@ impl Builder<'_> {
                     // 签名里的 `uses reweave` 是效应，后面的 `{` 是函数体。
                     Tok::Kw(Kw::Reweave) if self.in_uses(i) => {}
                     Tok::Kw(w @ (Kw::Match | Kw::Together | Kw::Reweave)) => ctx.pending.push(*w),
+                    Tok::Kw(Kw::If) if !line_start && !ctx.pattern
+                        && !i.checked_sub(1).is_some_and(|j| self.s.toks[j].tok == Tok::Kw(Kw::Else)) => {
+                        ctx.pending.push(Kw::If);
+                        ctx.branches.push(Rc::default());
+                    }
                     Tok::P(P::FatArrow) => ctx.pattern = false,
                     _ => {}
                 }
@@ -556,7 +580,7 @@ impl Builder<'_> {
         let lines = self.lines(owner == Some(Kw::Match))?;
         let close = self.close(P::RBrace)?;
         let body = Body::Lines(Block { lines, open_tail, keep_open: owner.is_some(), decls });
-        Some(Node::Group(Box::new(Group { open, close, kind: Kind::Block, body, broken: Cell::new(false) })))
+        Some(Node::Group(Box::new(Group { open, close, kind: Kind::Block, body, broken: Rc::default() })))
     }
 
     fn close(&mut self, p: P) -> Option<usize> {
@@ -612,7 +636,7 @@ impl Builder<'_> {
                     if cur.nodes.is_empty() {
                         cur.blank = blank;
                     }
-                    let n = self.node(&mut ctx)?;
+                    let n = self.node(&mut ctx, false)?;
                     if let Node::Tok(i) = n {
                         within |= self.s.toks[i].tok == Tok::Kw(Kw::Within);
                         // lambda 参数之间的逗号不隔开外面的项。
@@ -631,7 +655,7 @@ impl Builder<'_> {
             items.push(finish(cur));
         }
         let body = Items { items, open_tail, dangling };
-        let broken = Cell::new(self.must_break(kind, &body, author_break));
+        let broken = Rc::new(Cell::new(self.must_break(kind, &body, author_break)));
         Some(Node::Group(Box::new(Group { open, close, kind, body: Body::Items(body), broken })))
     }
 
@@ -686,7 +710,7 @@ impl Builder<'_> {
         }
         let Some((last, rest)) = b.items.split_last() else { return false };
         let can = match kind {
-            Kind::Args | Kind::List | Kind::Record => true,
+            Kind::Args | Kind::List | Kind::Record | Kind::IfValue => true,
             Kind::Paren => !rest.is_empty(),
             _ => false,
         };
@@ -698,7 +722,7 @@ impl Builder<'_> {
         let text = |n: &&Node| matches!(n, Node::Tok(i) if matches!(self.s.toks[*i].tok, Tok::MStr(_)));
         let hard = |i: &Item| i.nodes.iter().filter(|n| if still { text(n) } else { n.hard_in(self.s) }).count();
         // 最后一项里恰好有一对括号占多行：外层的括号跟着它走，自己不折。
-        let hugs = kind != Kind::Record && !still && hard(last) == 1 && last.nodes.iter().any(|n| matches!(n, Node::Group(g) if g.hard()));
+        let hugs = !matches!(kind, Kind::Record | Kind::IfValue) && !still && hard(last) == 1 && last.nodes.iter().any(|n| matches!(n, Node::Group(g) if g.hard()));
         rest.iter().any(|i| hard(i) > 0) || (hard(last) > 0 && !hugs)
     }
 }

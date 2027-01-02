@@ -152,6 +152,7 @@ impl<'x, 'a, 'c, 'w> Fl<'x, 'a, 'c, 'w> {
             ExprKind::List(xs) => self.list_lit(xs, ty),
             ExprKind::Record { fields, .. } => self.record_lit(fields, ty),
             ExprKind::Lambda { .. } => self.unsupported(e.pos, "a lambda can only be passed to a built-in method of a list", ty),
+            ExprKind::If { arms, else_ } => self.if_value(arms, else_, ty),
             ExprKind::Match { scrutinee, arms } => {
                 let r = ty.clone();
                 self.match_(scrutinee, arms, Some(&r))

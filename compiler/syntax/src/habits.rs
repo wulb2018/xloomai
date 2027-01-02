@@ -175,7 +175,7 @@ fn operator(a: &Around) -> Option<Habit> {
     // `条件 ? 甲 : 乙`
     let ternary = a.was(1, P::Question) && a.toks[a.i..].iter().take_while(|x| x.line == t.line && x.tok != Tok::NL).any(|x| x.tok == Tok::P(P::Colon));
     if ternary {
-        return say(CHOOSE);
+        return say("write `if x { a } else { b }`");
     }
     if a.is(P::FatArrow) && a.toks[a.start..a.i].iter().any(|x| x.tok == Tok::P(P::LParen)) {
         let hint = "write a lambda as `|x| expression`";
@@ -187,7 +187,6 @@ fn operator(a: &Around) -> Option<Habit> {
     None
 }
 
-const CHOOSE: &str = "to choose a value by a condition use `match`: `const x = match condition {`, then `true => a` and `false => b` on lines of their own, then `}`";
 
 /// 类型的写法：尖括号、`[T]`、`T[]`、`T?`。
 fn types(a: &Around, want: &str) -> Option<Habit> {
@@ -366,7 +365,6 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
     let line = |k: Kw| a.toks[a.start..a.i].iter().any(|x| x.tok == Tok::Kw(k));
     match want {
         "an expression" => match &t.tok {
-            Tok::Kw(Kw::If) => say(CHOOSE),
             Tok::P(P::LBrace) if a.was(1, P::Pipe) => say("the body of a lambda is one expression, not `{ ... }`: write a fn first, then `|x| name(x)`"),
             Tok::P(P::LBrace) if p1.is_some_and(|x| x.tok == Tok::Kw(Kw::Do)) => {
                 say("`do` is followed by an undoable call, it is not a loop: write a loop as `while condition {`")
@@ -423,7 +421,11 @@ fn wanted(a: &Around, want: &str) -> Option<Habit> {
                 return say(CONTAINS);
             }
             if a.head(1).is_some_and(|x| word(Some(x)) == "let") {
-                return say("X has no `if let`: write `const x = value else { return ... }`, or `match value {` with `some(x) => ...` and `none => ...`");
+                return say(if a.head(0).is_some_and(|h| h.tok == Tok::Kw(Kw::While)) {
+                    "write `while const x = value { ... }`"
+                } else {
+                    "write `if const x = value { ... }`"
+                });
             }
             if a.is(P::Colon) {
                 if a.was(1, P::RParen) && a.in_signature() {

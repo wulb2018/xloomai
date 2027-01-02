@@ -18,10 +18,19 @@ bash tools/release/verify.sh all batch
 ## 打包要什么
 
 - Windows：Rust（MSVC）、Git Bash、Node.js 22.2 以上、Python 3.11 以上、WebView2。
-- Linux 版在 WSL 里编译，要装好 Python 3、Rust、`pkg-config`、`libssl-dev`，和跑 Linux 测试一样。发行版不叫 `Ubuntu` 时用 `X_WSL` 指定。
+- Linux 版默认在 WSL 里用 Docker 或 Podman 编译。发行版不叫 `Ubuntu` 时用 `X_WSL` 指定。优先用 Docker，也可以设 `X_CONTAINER=podman`。首次构建镜像和下载 Cargo 依赖需要联网，正式编译时容器断网。
+  也可以在另一台有容器引擎的 Linux 电脑上，从同一提交的仓库根目录运行以下命令，得到 `linux-bin.tar`。
+
+  ```bash
+  commit=$(git rev-parse HEAD)
+  git archive "$commit" > source.tar
+  bash tools/release/linux.sh source.tar "$commit" .
+  ```
+
+  在 Windows Git Bash 中运行 `X_LINUX_BIN='/d/构建/linux-bin.tar' bash tools/release/pack.sh --commit HEAD` 就能直接使用这份中间包，无需 WSL。只用自己可信的编译结果。脚本在编译插件和 Windows 程序前检查提交号、文件、架构和库要求。
 - IntelliJ 插件要用一个 2024.1 的 JetBrains IDE 里的库来编译（为了支持这个版本）。脚本到 `C:`、`D:` 的 `Program Files\JetBrains` 里找，装在别处时用 `X_IDE` 指定。找不到时照样出包，只是里面没有这个插件。
 
-所有构建输入取自同一次 git archive。每端单独使用新的编译目录，Cargo 离线并锁定依赖。编辑器插件使用自己的版本号。
+各端源码用 git archive 从同一提交导出。每端单独使用新的编译目录，Cargo 离线并锁定依赖。编辑器插件使用自己的版本号。
 
 ## 包里有什么
 
@@ -35,7 +44,8 @@ bash tools/release/verify.sh all batch
 
 - **`x build` 不需要外面的链接器。** 以前要用 Rust 自带的 `rust-lld`（Windows 上 113 MB），现在自己写镜像，见 `compiler/link/src/pe.rs`。
 - **Windows 版把 C 运行库编进程序里。** 新装的 Windows 上没有 `VCRUNTIME140.dll`，不编进去就打不开。
-- **Linux 版要 glibc 2.34、OpenSSL 3。** OpenSSL 用系统的，这样系统更新时一起得到安全修复。glibc 的版本打包时会自动核对，和包里 `README.md` 写的不一致就报错。
+- **Linux 版在 glibc 2.28 下编译。** 这是 `renameat2` 需要的版本，也能覆盖 RHEL 8。保留动态链接，以便运行时加载原生库和录音库。逐个检查程序引用的 glibc 版本和动态库，超过 2.28 或依赖清单以外的库就停止。
+- **OpenSSL 3.5.10 静态编进 Linux 程序。** 这样没有系统 `libssl.so.3` 也能启动，根证书仍用系统的。系统更新 OpenSSL 时程序不会跟着更新。遇到影响本程序的高危问题，要更新 `linux-sdk/Containerfile` 里的版本、下载地址和 SHA-256，同步更新 `licenses.sh` 的许可条目，再重新编译、验证和出包。
 - **程序里没有这台电脑上的目录名。** Rust 默认会把源码的完整路径写进程序，里面有用户名。
 
 ## 验证做了什么

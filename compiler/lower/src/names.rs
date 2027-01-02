@@ -45,6 +45,13 @@ impl Walk<'_> {
             ExprKind::Plug(ops) => self.exprs(ops.iter().map(|(_, x)| x)),
             ExprKind::Record { fields, .. } => self.exprs(fields.iter().map(|(_, x)| x)),
             ExprKind::Lambda { body, .. } => self.apart(|me| me.expr(body)),
+            ExprKind::If { arms, else_ } => {
+                for (c, x) in arms {
+                    self.expr(c.value());
+                    self.expr(x);
+                }
+                self.expr(else_);
+            }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
                 for a in arms {
@@ -117,7 +124,7 @@ impl Walk<'_> {
                 }
                 StmtKind::If { arms, else_ } => {
                     for (c, b) in arms {
-                        self.expr(c);
+                        self.expr(c.value());
                         self.block(b);
                     }
                     if let Some(b) = else_ {
@@ -129,7 +136,7 @@ impl Walk<'_> {
                     self.apart(|me| me.block(body));
                 }
                 StmtKind::While { cond, body } => self.apart(|me| {
-                    me.expr(cond);
+                    me.expr(cond.value());
                     me.block(body);
                 }),
                 StmtKind::Trial { body, otherwise } => {

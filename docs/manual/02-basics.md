@@ -152,16 +152,13 @@ if age >= 18 and member {
 } else {
     log("不行")
 }
-const price = match member {
-    true => 80
-    false => 100
-}
+const price = if member { 80 } else { 100 }
 log("\{price} 元")
 ```
 
 - 用 `and`、`or`、`not`，不用符号。`and` 和 `or` 混用要加括号。
-- `if` 只能用来做事，不能得到一个值。要根据条件得到值，用 `match`。
-- 大括号里要换行，不能写成一行。
+- 语句开头的 `if` 用来做事，大括号里换行写语句。
+- 用 `if` 选值时，必须写 `else`。每个分支只写一个表达式，可以换行。各分支的值要有相同的类型。
 
 ## 循环
 

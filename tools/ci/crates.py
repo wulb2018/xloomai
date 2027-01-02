@@ -12,6 +12,7 @@ EXE = ".exe" if os.name == "nt" else ""
 NEEDS_HOST = [
     "new_project_works_at_once", "one_call_prints_its_result", "lines_are_done_in_order",
     "missing_permissions_are_listed", "code_in_manuals_is_valid", "standard_library_tests_pass",
+    "example_programs_pass",
 ]
 
 
